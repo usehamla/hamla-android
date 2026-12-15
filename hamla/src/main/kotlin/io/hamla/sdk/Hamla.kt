@@ -107,9 +107,20 @@ object Hamla {
             Log.w("identify needs userId, email or phone")
             return
         }
-        val body = Requests.identify(business, installId(), userId, email, phone, name, TimeZone.getDefault().id)
+        val body = Requests.identify(business, ownInstallId(), userId, email, phone, name, TimeZone.getDefault().id)
         http.post("/api/sdk/identify", body) { r -> Log.d("identify: $r") }
     }
+
+    /**
+     * This phone's id for Hamla, or null before [init]. A push meant for one
+     * person reaches this phone only once the business's own server has said
+     * the phone is theirs: after sign-in, send this id to your server, and
+     * your server calls `POST /api/sdk/identify` with your secret key, this id
+     * as `visitorId` and the person's own id as `platformCustomerId`. A new id
+     * starts after [reset].
+     */
+    @JvmStatic
+    fun installId(): String? = if (businessId == null) null else ownInstallId()
 
     /** Something the person did that matters to the business: "signed_up", "booked", "subscribed". */
     @JvmStatic
@@ -132,7 +143,7 @@ object Hamla {
     @JvmStatic
     fun reset() {
         val business = businessId ?: return warnNotStarted("reset")
-        val old = installId()
+        val old = ownInstallId()
         http.post("/api/sdk/reset", Requests.reset(business, old))
         prefs.edit().putString(K_INSTALL, newInstallId()).remove(K_REGISTERED).remove(K_REGISTERED_AT).apply()
         syncPush()
@@ -252,7 +263,7 @@ object Hamla {
             val registered = prefs.getString(K_REGISTERED, null)
             if (!allowed) {
                 if (registered != null) {
-                    val r = http.postNow("/api/sdk/unsubscribe", Requests.unsubscribe(business, installId()))
+                    val r = http.postNow("/api/sdk/unsubscribe", Requests.unsubscribe(business, ownInstallId()))
                     if (r is Http.Response.Ok) prefs.edit().remove(K_REGISTERED).remove(K_REGISTERED_AT).apply()
                 }
                 return@runInBackground
@@ -263,7 +274,7 @@ object Hamla {
                 lastRegistration = DoctorInputs.Result.Ok
                 return@runInBackground
             }
-            val body = Requests.subscribe(business, installId(), Requests.Device(token, context.packageName))
+            val body = Requests.subscribe(business, ownInstallId(), Requests.Device(token, context.packageName))
             lastRegistration = when (val r = http.postNow("/api/sdk/subscribe", body)) {
                 is Http.Response.Ok -> {
                     prefs.edit().putString(K_REGISTERED, token).putLong(K_REGISTERED_AT, System.currentTimeMillis()).apply()
@@ -298,7 +309,7 @@ object Hamla {
             while (true) {
                 val batch = queue.take()
                 if (batch.isEmpty()) break
-                val body = Requests.events(business, installId(), sessionId, batch, "HamlaSDK-Android/$VERSION", System.currentTimeMillis())
+                val body = Requests.events(business, ownInstallId(), sessionId, batch, "HamlaSDK-Android/$VERSION", System.currentTimeMillis())
                 when (val r = http.postNow("/api/sdk/events", body)) {
                     is Http.Response.Ok -> Unit
                     // Refused means the batch itself is wrong: keeping it would refuse forever.
@@ -313,7 +324,7 @@ object Hamla {
         }
     }
 
-    private fun installId(): String =
+    private fun ownInstallId(): String =
         prefs.getString(K_INSTALL, null) ?: newInstallId().also { prefs.edit().putString(K_INSTALL, it).apply() }
 
     private fun newInstallId() = "app-" + UUID.randomUUID()
