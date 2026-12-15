@@ -220,6 +220,23 @@ object Hamla {
     }
 
     /**
+     * Each screen (Activity) the person opens is reported by its class name,
+     * with no code, so Hamla sees the whole app. Add a link to a screen with
+     * [screen]. Turn this off for an app whose screens are not Activities
+     * (Flutter and React Native apps run in one); the Flutter plugin does.
+     */
+    @JvmStatic
+    var autoScreens: Boolean = true
+
+    private var lastAutoScreen: String? = null
+
+    private fun autoScreen(name: String) {
+        if (businessId == null || name.isEmpty() || name == lastAutoScreen) return
+        lastAutoScreen = name
+        screen(name)
+    }
+
+    /**
      * Where a tapped push's link goes. A push always opens this app; its link
      * (the push's own, or the tapped button's) then opens a screen of this app
      * that declares it in an intent filter. Set a handler to route links
@@ -414,6 +431,7 @@ object Hamla {
         override fun onActivityResumed(activity: Activity) {
             consume(activity, activity.intent)
             syncPush()
+            if (autoScreens) autoScreen(activity.javaClass.simpleName)
         }
 
         override fun onActivityStarted(activity: Activity) = Unit
