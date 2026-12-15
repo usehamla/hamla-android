@@ -81,7 +81,9 @@ object Hamla {
         val appContext = context.applicationContext
         Log.verbose = debugLogs
         prefs = appContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        http = Http(apiBase, "HamlaSDK-Android/$VERSION (${appContext.packageName}; Android ${Build.VERSION.RELEASE})")
+        // "Mobile" on a phone, as browsers write it, so Hamla tells a phone from a tablet.
+        val phone = appContext.resources.configuration.smallestScreenWidthDp < 600
+        http = Http(apiBase, "HamlaSDK-Android/$VERSION (${appContext.packageName}; Android ${Build.VERSION.RELEASE}${if (phone) "; Mobile" else ""})")
         this.businessId = businessId.trim()
         this.app = appContext
 
