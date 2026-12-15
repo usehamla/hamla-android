@@ -1,0 +1,341 @@
+# Adding Hamla to an iOS or Android app
+
+For the developer of the app, or their coding agent. Follow the steps in order.
+Each one ends with a check, and `Hamla.doctor()` tells you what is still missing
+and the exact fix for it.
+
+**What this gives the business:** Hamla's campaigns can send push to the
+people who use the app, open a link when someone taps, and count each tap.
+Events the app reports (`signed_up`, `booked`, anything else) can start
+campaigns. The SDK talks only to Hamla's public SDK endpoints, the same ones
+the website SDK uses.
+
+**What you need:**
+
+- The business id. Ask the owner, or have them ask Hamla "what is my business id?".
+- A secret API key (`sk_live_…`), used only from your terminal in step 2.
+  The owner creates it in Hamla under Settings → General → API keys. It never
+  goes into the app.
+
+## 1. Add the SDK
+
+### iOS (Swift Package Manager, iOS 13+)
+
+In Xcode: File → Add Package Dependencies → `https://github.com/usehamla/hamla-ios`. Pick two products:
+
+- `Hamla` for the app target.
+- `HamlaNotificationService` for a Notification Service Extension target.
+  This is what shows pictures and buttons. Create the target in Xcode with
+  File → New → Target → Notification Service Extension.
+
+In the app target, open Signing & Capabilities and add **Push Notifications**.
+
+In `AppDelegate`:
+
+```swift
+import Hamla
+
+func application(_ application: UIApplication,
+                 didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {
+    Hamla.start(businessId: "<businessId>")
+    return true
+}
+
+func application(_ application: UIApplication, didRegisterForRemoteNotificationsWithDeviceToken deviceToken: Data) {
+    Hamla.setPushToken(deviceToken)
+}
+```
+
+SwiftUI apps add an `AppDelegate` with `@UIApplicationDelegateAdaptor`.
+
+In the extension's `NotificationService.swift`, replace the generated class with:
+
+```swift
+import HamlaNotificationService
+class NotificationService: HamlaNotificationServiceExtension {}
+```
+
+If the app already sets `UNUserNotificationCenter.current().delegate`,
+set it **before** `Hamla.start` and Hamla passes through every push that is
+not its own. If the app sets it later, call Hamla first in that delegate:
+
+```swift
+func userNotificationCenter(_ c: UNUserNotificationCenter, didReceive r: UNNotificationResponse,
+                            withCompletionHandler done: @escaping () -> Void) {
+    if Hamla.handle(r) { return done() }
+    // the app's own handling
+}
+
+func userNotificationCenter(_ c: UNUserNotificationCenter, willPresent n: UNNotification,
+                            withCompletionHandler done: @escaping (UNNotificationPresentationOptions) -> Void) {
+    if let options = Hamla.presentationOptions(for: n) { return done(options) }
+    // the app's own handling
+}
+```
+
+### Android (minSdk 21)
+
+The app needs Firebase Cloud Messaging: `google-services.json` in `app/` and
+the `com.google.gms.google-services` Gradle plugin. Firebase's own setup guide
+covers it. Then add the dependency:
+
+```kotlin
+dependencies { implementation("io.hamla:hamla:0.1.0") }
+```
+
+In the `Application` class:
+
+```kotlin
+class App : Application() {
+    override fun onCreate() {
+        super.onCreate()
+        Hamla.init(this, "<businessId>")
+    }
+}
+```
+
+The SDK declares its own `FirebaseMessagingService`. Android delivers push to
+only one such service. If the app already has one, keep it and forward to Hamla:
+
+```kotlin
+override fun onNewToken(token: String) { Hamla.setPushToken(token); /* yours */ }
+override fun onMessageReceived(message: RemoteMessage) {
+    if (Hamla.handleMessage(message)) return
+    // the app's own handling
+}
+```
+
+Activities with `launchMode` `singleTop` or `singleTask` call
+`Hamla.handleIntent(this, intent)` in `onNewIntent`, so a tap that reaches an
+open app is counted.
+
+The status-bar icon is the one Firebase already uses for background pushes.
+Android draws it from its alpha only, so the full-colour app icon shows as a
+blob. Name a white-on-transparent drawable in the manifest's `<application>`:
+
+```xml
+<meta-data android:name="com.google.firebase.messaging.default_notification_icon"
+    android:resource="@drawable/ic_stat_notify" />
+<meta-data android:name="com.google.firebase.messaging.default_notification_color"
+    android:resource="@color/brand" />
+```
+
+### Flutter
+
+Add `hamla_flutter` to `pubspec.yaml` (`flutter pub add hamla_flutter`), then start it before `runApp`:
+
+```dart
+import 'package:hamla_flutter/hamla_flutter.dart';
+
+void main() {
+  WidgetsFlutterBinding.ensureInitialized();
+  Hamla.start('<businessId>');
+  runApp(const MyApp());
+}
+```
+
+The plugin passes the APNs token on and counts taps itself. The native parts
+are still needed:
+
+- Android: Firebase (`google-services.json` and the Gradle plugin), as above.
+- iOS: the Push Notifications capability and the Notification Service
+  Extension, as above. The plugin is a Swift package, so turn on Flutter's
+  Swift Package Manager support (`flutter config --enable-swift-package-manager`).
+
+The calls are the same as native, and each one returns a `Future`:
+`Hamla.identify`, `Hamla.installId`, `Hamla.screen`, `Hamla.observer`, `Hamla.track`, `Hamla.reset`, `Hamla.requestPushPermission()`
+(which returns whether notifications are allowed), and `Hamla.doctor()`.
+
+**Check:** build and run. With `debugLogs = true` (Android) or
+`debugLogs: true` (iOS), the console prints Hamla's checklist at start.
+
+## 2. Give Hamla the app's push key
+
+Hamla sends through the app's own Apple and Firebase keys, so pushes come from
+the app itself. Save each key once, from your terminal. Hamla checks it with
+Apple or Google before saving and stores it encrypted.
+
+**iOS: an APNs auth key (.p8).** Go to Apple Developer → Certificates,
+Identifiers & Profiles → Keys → +, tick Apple Push Notifications service, and
+choose **Sandbox & Production**. Note the Key ID and your Team ID (shown under
+Membership).
+
+```bash
+curl -sS -X PUT https://app.hamla.io/api/push/app-keys \
+  -H "Authorization: Bearer $HAMLA_API_KEY" -H "Content-Type: application/json" \
+  -d "$(jq -n --rawfile p8 AuthKey_ABC123DEFG.p8 \
+        '{platform:"ios", appId:"com.example.app", keyId:"ABC123DEFG", teamId:"TEAM123456", p8:$p8}')"
+```
+
+**Android: a Firebase service account that can only send.** Go to Google Cloud
+console → IAM & Admin → Service Accounts in the app's Firebase project. Create
+an account with **only** the role *Firebase Cloud Messaging API Admin*, then
+add a JSON key. Hamla refuses a key that can also read the project's data
+(Firestore, Realtime Database, Auth users, Storage), change its access, or
+make more keys. Firebase's own default admin account can do all of these, so
+it is refused.
+
+```bash
+curl -sS -X PUT https://app.hamla.io/api/push/app-keys \
+  -H "Authorization: Bearer $HAMLA_API_KEY" -H "Content-Type: application/json" \
+  -d "$(jq -n --rawfile sa service-account.json '{platform:"android", appId:"com.example.app", serviceAccount:$sa}')"
+```
+
+`appId` is the bundle id on iOS and the application id on Android.
+
+**Check:** the answer is `"success": true`. Otherwise `error` is one of the
+codes below and `message` says what to change.
+
+| error | meaning |
+|---|---|
+| `invalid_app_id` | `appId` is not a bundle or application id |
+| `invalid_p8`, `invalid_apple_id` | the .p8 text, Key ID or Team ID is malformed |
+| `invalid_service_account` | not a service-account JSON key |
+| `key_rejected` | Apple or Google refused the key (revoked, wrong team, wrong project) |
+| `key_too_powerful` | the service account can do more than send; `message` lists what |
+| `key_check_failed` | Apple or Google could not be reached; nothing was saved, try again |
+
+`GET /api/push/app-keys` lists the saved keys, without their secrets.
+`DELETE /api/push/app-keys?platform=ios&appId=…` removes one.
+
+## 3. Say who the person is
+
+After sign-in and sign-up, before anything else about the person:
+
+```swift
+Hamla.identify(userId: user.id, email: user.email, name: user.name)   // iOS
+```
+```kotlin
+Hamla.identify(userId = user.id, email = user.email, name = user.name) // Android
+```
+
+Pass the app's own user id whenever you have it. On sign-out, call
+`Hamla.reset()`. The phone stops getting that person's pushes and starts over
+as no one.
+
+### Then prove it from your server
+
+`Hamla.identify` runs inside the app, where anyone can type any email. So a
+push meant for one person (an order update, a reminder) goes to a phone only
+once the business's own server says the phone is theirs, or the phone's own
+sign-up made the person. Pushes to everyone who allowed them do not wait for
+this.
+
+After sign-in, send the install id to your server with the request your app
+already makes:
+
+```swift
+let installId = Hamla.installId          // iOS
+```
+```kotlin
+val installId = Hamla.installId()        // Android
+```
+```dart
+final installId = await Hamla.installId(); // Flutter
+```
+
+Your server, which already knows who is signed in, tells Hamla with the
+business's **secret** key (`hamla_live_…`, kind Secret). Never put this key in
+the app.
+
+```bash
+curl https://app.hamla.io/api/sdk/identify \
+  -H "Authorization: Bearer $HAMLA_SECRET_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"visitorId":"<installId>","identity":{"platformCustomerId":"<your user id>","email":"<their email>"}}'
+```
+
+`platformCustomerId` is required: it is what makes the link verified. Call it
+on every sign-in; a second call for the same phone and person changes nothing.
+After `Hamla.reset()` the install id is new, so the next sign-in sends the new
+one.
+
+## 4. Ask for permission at the right moment
+
+`Hamla.requestPushPermission()` (iOS) or `Hamla.requestPushPermission(activity)`
+(Android 13+). Ask after the person does something that makes the reason
+clear, such as booking, saving or ordering, not on first launch. A phone is
+registered with Hamla only once the person allows notifications. If they turn
+notifications off later, Hamla is told the next time the app opens.
+
+## 5. Report the moments that matter
+
+```swift
+Hamla.track("booked", properties: ["service": "Haircut", "price": 25])
+```
+```kotlin
+Hamla.track("booked", mapOf("service" to "Haircut", "price" to 25))
+```
+
+Events are queued on the phone and survive the app closing. Server-side
+events (payments, anything that must not be faked) still go through
+`POST /api/sdk/track` with the secret key. See https://hamla.io/AGENTS.md.
+
+## 6. Decide where a tapped link goes
+
+A tap on a push always opens the app, and is counted. The push's link (or the
+tapped button's) then opens a screen of the app that declares it: an Android
+intent filter, an iOS URL scheme or universal link. A web link no screen
+declares shows in an in-app browser over the app (a Custom Tab on Android,
+Safari's sheet on iOS), and the person returns to the app with Back or Done.
+The SDK never sends the person out to the browser app.
+
+### Tell Hamla the app's screens
+
+The SDK reports every screen the person opens with no code: each Activity on
+Android and each view controller on iOS, by its class name (containers such as
+navigation and tab controllers are skipped). Turn it off with
+`Hamla.autoScreens = false` before `Hamla.start`.
+
+A name alone tells Hamla what people look at, not how to open it again. For
+the screens a push should land on, add one line with the deep link that opens
+that same screen. Apps that draw every screen in one Activity or view
+controller (Jetpack Compose, SwiftUI, React Native) report screens this way:
+
+```swift
+Hamla.screen("Product", link: "yourapp://item/42")   // iOS
+```
+```kotlin
+Hamla.screen("Product", "yourapp://item/42")         // Android
+```
+```dart
+MaterialApp(navigatorObservers: [Hamla.observer])    // Flutter: every named route, no code
+await Hamla.screen('Product', link: 'yourapp://item/42'); // or by hand
+```
+
+A screen is a `page_view`, the same event a web page sends, so Hamla reads the
+app's screens next to the site's pages and picks the link for each push.
+Report only links your app really opens (step 6 above): a push carries them
+back to the app unchanged.
+
+To route links yourself (your router, an in-app browser), set a handler.
+Flutter: set it before `Hamla.start`, so the tap that launched the app reaches it.
+
+```swift
+Hamla.linkHandler = { url in router.open(url) }
+```
+```kotlin
+Hamla.setLinkHandler { url -> router.open(url) }
+```
+```dart
+await Hamla.setLinkHandler((url) => router.go(url));
+```
+
+## 7. Verify
+
+Run `Hamla.doctor()` and print it. On iOS, call it off the main thread, or use
+`Hamla.doctor { report in print(report) }`. It must start with
+`Hamla: ready for push.` Every line that fails carries a `fix:`. Do that fix
+and run it again.
+
+Then ask the owner to send a test push from Hamla to their own phone, or ask
+Hamla in chat to do it. A tap on it opens the app (and its link, as in step 6)
+and shows as a click on the campaign.
+
+## What the SDK never does
+
+- It never sends push itself, and it holds no key. Hamla sends, through the
+  key saved in step 2, only to people a campaign the owner approved targets.
+- It never registers a phone whose person has not allowed notifications.
+- It never throws into the app. Every network call runs in the background
+  with a 10-second timeout.
