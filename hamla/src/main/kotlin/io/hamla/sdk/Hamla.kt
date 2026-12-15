@@ -1,0 +1,342 @@
+package io.hamla.sdk
+
+import android.Manifest
+import android.app.Activity
+import android.app.Application
+import android.content.Context
+import android.content.Intent
+import android.content.SharedPreferences
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import androidx.core.app.ActivityCompat
+import androidx.core.app.NotificationManagerCompat
+import com.google.firebase.FirebaseApp
+import com.google.firebase.messaging.FirebaseMessaging
+import com.google.firebase.messaging.RemoteMessage
+import io.hamla.sdk.core.Doctor
+import io.hamla.sdk.core.DoctorInputs
+import io.hamla.sdk.core.DoctorReport
+import io.hamla.sdk.core.EventQueue
+import io.hamla.sdk.core.HamlaPush
+import io.hamla.sdk.core.Requests
+import java.util.TimeZone
+import java.util.UUID
+
+/**
+ * Hamla in an Android app: push from Hamla's campaigns, who the person is,
+ * and what they do. Three lines to start:
+ *
+ *     class App : Application() {
+ *         override fun onCreate() {
+ *             super.onCreate()
+ *             Hamla.init(this, "<businessId>")
+ *         }
+ *     }
+ *
+ *     Hamla.identify(userId = user.id, email = user.email)   // after sign-in
+ *     Hamla.requestPushPermission(activity)                  // when the person sees why
+ *
+ * Every call is safe from any thread, never throws, and does its network work
+ * in the background. `Hamla.doctor()` says what is missing and how to fix it.
+ */
+object Hamla {
+    const val VERSION: String = BuildConfig.HAMLA_VERSION
+
+    /** The request code [requestPushPermission] asks with, for apps that read the answer themselves. */
+    const val PERMISSION_REQUEST_CODE: Int = 0x4A41
+    private const val DEFAULT_API = "https://app.hamla.io"
+    private const val PREFS = "io.hamla.sdk"
+    private const val K_INSTALL = "install_id"
+    private const val K_TOKEN = "push_token"
+    private const val K_REGISTERED = "registered_token"
+    private const val K_REGISTERED_AT = "registered_at"
+    private const val K_QUEUE = "event_queue"
+    private const val REREGISTER_MS = 7L * 24 * 3600 * 1000
+
+    @Volatile private var app: Context? = null
+    @Volatile private var businessId: String? = null
+    private lateinit var prefs: SharedPreferences
+    private lateinit var http: Http
+    private val queue = EventQueue()
+    private val sessionId = "app-" + UUID.randomUUID()
+    @Volatile private var lastRegistration: DoctorInputs.Result? = null
+
+    /**
+     * Start Hamla. Call once, in Application.onCreate().
+     *
+     * @param businessId the business's id in Hamla.
+     * @param apiBase only for testing against another Hamla server.
+     * @param debugLogs log every request to Logcat under the tag "Hamla".
+     */
+    @JvmStatic
+    @JvmOverloads
+    fun init(context: Context, businessId: String, apiBase: String = DEFAULT_API, debugLogs: Boolean = false) {
+        if (this.app != null) return
+        val appContext = context.applicationContext
+        Log.verbose = debugLogs
+        prefs = appContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        http = Http(apiBase, "HamlaSDK-Android/$VERSION (${appContext.packageName}; Android ${Build.VERSION.RELEASE})")
+        this.businessId = businessId.trim()
+        this.app = appContext
+
+        queue.loadJson(prefs.getString(K_QUEUE, null))
+        Notifications.ensureChannel(appContext)
+        (appContext as? Application)?.registerActivityLifecycleCallbacks(OpenWatcher)
+
+        fetchToken()
+        flush()
+        http.runInBackground {
+            val report = doctor()
+            if (!report.ok) Log.i(report.toString())
+        }
+    }
+
+    /**
+     * Who is using the app, as soon as you know (sign-in, sign-up). Pass the
+     * app's own id for the person as [userId] whenever you have it: it is the
+     * strongest link and never merges two people who share an email.
+     */
+    @JvmStatic
+    @JvmOverloads
+    fun identify(userId: String? = null, email: String? = null, phone: String? = null, name: String? = null) {
+        val business = businessId ?: return warnNotStarted("identify")
+        if (userId.isNullOrBlank() && email.isNullOrBlank() && phone.isNullOrBlank()) {
+            Log.w("identify needs userId, email or phone")
+            return
+        }
+        val body = Requests.identify(business, installId(), userId, email, phone, name, TimeZone.getDefault().id)
+        http.post("/api/sdk/identify", body) { r -> Log.d("identify: $r") }
+    }
+
+    /** Something the person did that matters to the business: "signed_up", "booked", "subscribed". */
+    @JvmStatic
+    @JvmOverloads
+    fun track(event: String, properties: Map<String, Any?> = emptyMap()) {
+        if (businessId == null) return warnNotStarted("track")
+        val name = event.trim()
+        if (name.isEmpty() || name.length > 100) {
+            Log.w("track needs an event name of 1 to 100 characters")
+            return
+        }
+        queue.add(Requests.Event(name, System.currentTimeMillis(), metadata = properties, deliberate = true))
+        flush()
+    }
+
+    /**
+     * The person signed out, or hands the phone to someone else. Pushes stop
+     * going to them on this phone, and the phone starts over as no one.
+     */
+    @JvmStatic
+    fun reset() {
+        val business = businessId ?: return warnNotStarted("reset")
+        val old = installId()
+        http.post("/api/sdk/reset", Requests.reset(business, old))
+        prefs.edit().putString(K_INSTALL, newInstallId()).remove(K_REGISTERED).remove(K_REGISTERED_AT).apply()
+        syncPush()
+    }
+
+    /**
+     * Ask the person to allow notifications (Android 13 and up; earlier
+     * versions allow them by default). Ask when they can see why: after they
+     * book, buy or save something, not on first launch.
+     */
+    @JvmStatic
+    fun requestPushPermission(activity: Activity) {
+        if (app == null) return warnNotStarted("requestPushPermission")
+        if (Build.VERSION.SDK_INT >= 33 &&
+            ActivityCompat.checkSelfPermission(activity, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            ActivityCompat.requestPermissions(activity, arrayOf(Manifest.permission.POST_NOTIFICATIONS), PERMISSION_REQUEST_CODE)
+        }
+        // The answer is read when the app comes back to the front (OpenWatcher).
+    }
+
+    /** For apps with their own FirebaseMessagingService: call from onNewToken. */
+    @JvmStatic
+    fun setPushToken(token: String) {
+        if (app == null) return warnNotStarted("setPushToken")
+        prefs.edit().putString(K_TOKEN, token).apply()
+        syncPush()
+    }
+
+    /**
+     * For apps with their own FirebaseMessagingService: call first in
+     * onMessageReceived. Returns true when the push was Hamla's (Hamla showed
+     * it); false means it is yours to handle.
+     */
+    @JvmStatic
+    fun handleMessage(message: RemoteMessage): Boolean {
+        val context = app ?: return false
+        val push = HamlaPush.fromData(message.data) ?: return false
+        Notifications.show(context, message, push)
+        return true
+    }
+
+    /**
+     * For activities with launchMode singleTop or singleTask: call from
+     * onNewIntent, so a tap on a push while the app is open is counted.
+     */
+    @JvmStatic
+    fun handleIntent(activity: Activity, intent: Intent?) {
+        OpenWatcher.consume(activity, intent)
+    }
+
+    /** Whether [init] has run. */
+    @JvmStatic
+    val isStarted: Boolean get() = app != null
+
+    /** Whether this app may show notifications right now. */
+    @JvmStatic
+    fun notificationsAllowed(): Boolean = app?.let { NotificationManagerCompat.from(it).areNotificationsEnabled() } ?: false
+
+    /** Every condition push needs, with the fix for each one that fails. Also logged at start. */
+    @JvmStatic
+    fun doctor(): DoctorReport {
+        val context = app
+        val services = context?.let {
+            try {
+                it.packageManager.queryIntentServices(
+                    Intent("com.google.firebase.MESSAGING_EVENT").setPackage(it.packageName),
+                    0,
+                ).map { info -> info.serviceInfo.name }
+            } catch (_: Exception) {
+                emptyList()
+            }
+        } ?: emptyList()
+        return Doctor.report(
+            DoctorInputs(
+                initialized = context != null,
+                businessId = businessId,
+                appId = context?.packageName ?: "",
+                firebaseConfigured = context != null && FirebaseApp.getApps(context).isNotEmpty(),
+                messagingServices = services,
+                notificationsEnabled = context != null && NotificationManagerCompat.from(context).areNotificationsEnabled(),
+                hasToken = context != null && prefs.getString(K_TOKEN, null) != null,
+                lastRegistration = lastRegistration,
+            ),
+        )
+    }
+
+    // ─── Inside ───────────────────────────────────────────────────────────
+
+    internal fun recordOpen(push: HamlaPush, buttonId: String?) {
+        if (push.campaignId == null) return
+        queue.add(Requests.pushOpened(push, buttonId, System.currentTimeMillis()))
+        flush()
+    }
+
+    /** Register the phone when it may get push; tell Hamla when it no longer may. */
+    internal fun syncPush() {
+        val context = app ?: return
+        val business = businessId ?: return
+        http.runInBackground {
+            val token = prefs.getString(K_TOKEN, null) ?: return@runInBackground
+            val allowed = NotificationManagerCompat.from(context).areNotificationsEnabled()
+            val registered = prefs.getString(K_REGISTERED, null)
+            if (!allowed) {
+                if (registered != null) {
+                    val r = http.postNow("/api/sdk/unsubscribe", Requests.unsubscribe(business, installId()))
+                    if (r is Http.Response.Ok) prefs.edit().remove(K_REGISTERED).remove(K_REGISTERED_AT).apply()
+                }
+                return@runInBackground
+            }
+            val fresh = registered == token &&
+                System.currentTimeMillis() - prefs.getLong(K_REGISTERED_AT, 0) < REREGISTER_MS
+            if (fresh) {
+                lastRegistration = DoctorInputs.Result.Ok
+                return@runInBackground
+            }
+            val body = Requests.subscribe(business, installId(), Requests.Device(token, context.packageName))
+            lastRegistration = when (val r = http.postNow("/api/sdk/subscribe", body)) {
+                is Http.Response.Ok -> {
+                    prefs.edit().putString(K_REGISTERED, token).putLong(K_REGISTERED_AT, System.currentTimeMillis()).apply()
+                    DoctorInputs.Result.Ok
+                }
+                is Http.Response.Refused -> DoctorInputs.Result.Refused(r.status, r.message).also {
+                    Log.w("Hamla refused this phone's push registration (${r.status}): ${r.message}")
+                }
+                is Http.Response.Unreachable -> DoctorInputs.Result.Unreachable(r.message)
+            }
+        }
+    }
+
+    private fun fetchToken() {
+        val context = app ?: return
+        if (FirebaseApp.getApps(context).isEmpty()) {
+            Log.w("No Firebase project in this app, so it cannot get push. Run Hamla.doctor() for the fix.")
+            return
+        }
+        try {
+            FirebaseMessaging.getInstance().token.addOnCompleteListener { task ->
+                if (task.isSuccessful && task.result != null) setPushToken(task.result) else Log.w("Firebase gave no push token", task.exception)
+            }
+        } catch (e: Exception) {
+            Log.w("Firebase messaging is not available", e)
+        }
+    }
+
+    private fun flush() {
+        val business = businessId ?: return
+        http.runInBackground {
+            while (true) {
+                val batch = queue.take()
+                if (batch.isEmpty()) break
+                val body = Requests.events(business, installId(), sessionId, batch, "HamlaSDK-Android/$VERSION", System.currentTimeMillis())
+                when (val r = http.postNow("/api/sdk/events", body)) {
+                    is Http.Response.Ok -> Unit
+                    // Refused means the batch itself is wrong: keeping it would refuse forever.
+                    is Http.Response.Refused -> Log.w("Hamla refused ${batch.size} events (${r.status}): ${r.message}")
+                    is Http.Response.Unreachable -> {
+                        queue.restore(batch)
+                        break
+                    }
+                }
+            }
+            prefs.edit().putString(K_QUEUE, queue.toJson()).apply()
+        }
+    }
+
+    private fun installId(): String =
+        prefs.getString(K_INSTALL, null) ?: newInstallId().also { prefs.edit().putString(K_INSTALL, it).apply() }
+
+    private fun newInstallId() = "app-" + UUID.randomUUID()
+
+    private fun warnNotStarted(call: String) {
+        Log.w("Hamla.$call was called before Hamla.init")
+    }
+
+    /** Counts taps on Hamla's pushes and opens where they point; re-checks permission on return. */
+    internal object OpenWatcher : Application.ActivityLifecycleCallbacks {
+        fun consume(activity: Activity, intent: Intent?) {
+            val raw = intent?.getStringExtra(HamlaPush.KEY) ?: return
+            val buttonId = intent.getStringExtra(Notifications.EXTRA_BUTTON)
+            intent.removeExtra(HamlaPush.KEY)
+            intent.removeExtra(Notifications.EXTRA_BUTTON)
+            val push = HamlaPush.fromJson(raw) ?: return
+            recordOpen(push, buttonId)
+            val url = push.buttons.firstOrNull { it.id == buttonId }?.url ?: push.url ?: return
+            try {
+                activity.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+            } catch (e: Exception) {
+                Log.w("Nothing on this phone opens $url", e)
+            }
+        }
+
+        override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) {
+            if (savedInstanceState == null) consume(activity, activity.intent)
+        }
+
+        override fun onActivityResumed(activity: Activity) {
+            consume(activity, activity.intent)
+            syncPush()
+        }
+
+        override fun onActivityStarted(activity: Activity) = Unit
+        override fun onActivityPaused(activity: Activity) = Unit
+        override fun onActivityStopped(activity: Activity) = Unit
+        override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) = Unit
+        override fun onActivityDestroyed(activity: Activity) = Unit
+    }
+}

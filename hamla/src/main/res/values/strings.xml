@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- The notification channel people see in the app's settings. An app may override it. -->
+    <string name="hamla_channel_name">Updates and offers</string>
+</resources>

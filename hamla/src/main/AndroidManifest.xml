@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <uses-permission android:name="android.permission.INTERNET" />
+    <!-- Android 13+: asked only when the app calls Hamla.requestPushPermission. -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+
+    <application>
+        <!--
+          Receives this app's pushes. An app that already has its own
+          FirebaseMessagingService removes this one and forwards to Hamla
+          instead (Hamla.doctor() says exactly how).
+        -->
+        <service
+            android:name="io.hamla.sdk.HamlaMessagingService"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.google.firebase.MESSAGING_EVENT" />
+            </intent-filter>
+        </service>
+
+    </application>
+</manifest>

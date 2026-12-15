@@ -1,0 +1,110 @@
+package io.hamla.sdk
+
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.Context
+import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.os.Build
+import androidx.core.app.NotificationCompat
+import androidx.core.app.NotificationManagerCompat
+import com.google.firebase.messaging.RemoteMessage
+import io.hamla.sdk.core.HamlaPush
+import java.net.HttpURLConnection
+import java.net.URL
+
+/**
+ * Showing a Hamla push while the app is open. (When it is closed, Android
+ * shows it from the push itself, on the same channel, and the tap brings the
+ * same `hamla` extra to the app's first screen.)
+ */
+internal object Notifications {
+    const val CHANNEL = "hamla"
+    const val EXTRA_BUTTON = "hamla_button"
+    private const val MAX_PICTURE_BYTES = 5 * 1024 * 1024
+
+    fun ensureChannel(context: Context) {
+        if (Build.VERSION.SDK_INT < 26) return
+        val manager = context.getSystemService(NotificationManager::class.java) ?: return
+        if (manager.getNotificationChannel(CHANNEL) != null) return
+        manager.createNotificationChannel(
+            NotificationChannel(CHANNEL, context.getString(R.string.hamla_channel_name), NotificationManager.IMPORTANCE_DEFAULT),
+        )
+    }
+
+    fun show(context: Context, message: RemoteMessage, push: HamlaPush) {
+        if (!NotificationManagerCompat.from(context).areNotificationsEnabled()) return
+        val title = message.notification?.title.orEmpty()
+        val body = message.notification?.body.orEmpty()
+        if (title.isEmpty() && body.isEmpty()) return
+        val raw = message.data[HamlaPush.KEY] ?: return
+        val requestCode = (push.campaignId ?: message.messageId ?: title).hashCode()
+
+        val builder = NotificationCompat.Builder(context, CHANNEL)
+            .setSmallIcon(smallIcon(context))
+            .setContentTitle(title)
+            .setContentText(body)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+            .setAutoCancel(true)
+            .setContentIntent(openIntent(context, raw, null, requestCode))
+
+        push.image?.let(::download)?.let { picture ->
+            builder.setLargeIcon(picture)
+            builder.setStyle(NotificationCompat.BigPictureStyle().bigPicture(picture).bigLargeIcon(null as Bitmap?))
+        }
+        push.buttons.forEachIndexed { index, button ->
+            builder.addAction(0, button.title, openIntent(context, raw, button.id, requestCode + index + 1))
+        }
+        try {
+            NotificationManagerCompat.from(context).notify(message.messageId?.hashCode() ?: requestCode, builder.build())
+        } catch (e: SecurityException) {
+            Log.w("Notifications are not allowed", e)
+        }
+    }
+
+    private fun openIntent(context: Context, raw: String, buttonId: String?, requestCode: Int): PendingIntent? {
+        val launch = context.packageManager.getLaunchIntentForPackage(context.packageName) ?: return null
+        launch.putExtra(HamlaPush.KEY, raw)
+        buttonId?.let { launch.putExtra(EXTRA_BUTTON, it) }
+        launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+        return PendingIntent.getActivity(context, requestCode, launch, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+    }
+
+    private fun smallIcon(context: Context): Int {
+        val res = context.resources
+        val custom = res.getIdentifier("hamla_notification_icon", "drawable", context.packageName)
+        if (custom != 0) return custom
+        return context.applicationInfo.icon.takeIf { it != 0 } ?: android.R.drawable.ic_dialog_info
+    }
+
+    /** A picture for the expanded notification; none on any doubt. */
+    private fun download(url: String): Bitmap? {
+        var connection: HttpURLConnection? = null
+        return try {
+            connection = (URL(url).openConnection() as HttpURLConnection).apply {
+                connectTimeout = 5_000
+                readTimeout = 5_000
+            }
+            if (connection.responseCode != 200 || connection.contentLength > MAX_PICTURE_BYTES) return null
+            // A server may not say the size: read at most the cap, and give up past it.
+            val bytes = connection.inputStream.use { input ->
+                val out = java.io.ByteArrayOutputStream()
+                val buffer = ByteArray(16 * 1024)
+                while (true) {
+                    val n = input.read(buffer)
+                    if (n < 0) break
+                    out.write(buffer, 0, n)
+                    if (out.size() > MAX_PICTURE_BYTES) return null
+                }
+                out.toByteArray()
+            }
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+        } catch (_: Exception) {
+            null
+        } finally {
+            connection?.disconnect()
+        }
+    }
+}

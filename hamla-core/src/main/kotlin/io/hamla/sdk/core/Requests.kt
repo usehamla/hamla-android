@@ -1,0 +1,130 @@
+package io.hamla.sdk.core
+
+import org.json.JSONArray
+import org.json.JSONObject
+
+/**
+ * The bodies the SDK sends. Each is one of Hamla's public SDK endpoints, the
+ * same ones the website SDK uses: no private door for apps.
+ *
+ *   POST /api/sdk/subscribe   this phone can get push (or no longer can)
+ *   POST /api/sdk/identify    this phone belongs to this person
+ *   POST /api/sdk/events      something happened (a push was opened, a custom event)
+ *   POST /api/sdk/unsubscribe this phone turned push off
+ *   POST /api/sdk/reset       this phone's person signed out
+ */
+object Requests {
+    const val SURFACE = "android_app"
+
+    data class Device(val token: String, val appId: String, val platform: String = "android", val environment: String? = null)
+
+    fun subscribe(businessId: String, installId: String, device: Device): JSONObject = JSONObject()
+        .put("businessId", businessId)
+        .put("visitorId", installId)
+        .put("channels", JSONArray().put("push"))
+        .put("value", "push-subscription")
+        .put(
+            "device",
+            JSONObject()
+                .put("platform", device.platform)
+                .put("token", device.token)
+                .put("appId", device.appId)
+                .apply { device.environment?.let { put("environment", it) } },
+        )
+
+    fun unsubscribe(businessId: String, installId: String): JSONObject = JSONObject()
+        .put("businessId", businessId)
+        .put("visitorId", installId)
+        .put("channel", "push")
+
+    fun reset(businessId: String, installId: String): JSONObject = JSONObject()
+        .put("businessId", businessId)
+        .put("visitorId", installId)
+
+    /**
+     * At least one of userId, email or phone. `userId` is the app's own id for
+     * the person (sent as platformCustomerId), the strongest link there is.
+     */
+    fun identify(
+        businessId: String,
+        installId: String,
+        userId: String?,
+        email: String?,
+        phone: String?,
+        name: String?,
+        timezone: String?,
+    ): JSONObject {
+        val identity = JSONObject()
+        userId?.let { identity.put("platformCustomerId", it) }
+        email?.let { identity.put("email", it) }
+        phone?.let { identity.put("phone", it) }
+        val profile = JSONObject()
+        name?.let { profile.put("name", it) }
+        timezone?.let { profile.put("timezone", it) }
+        return JSONObject()
+            .put("businessId", businessId)
+            .put("visitorId", installId)
+            .put("identity", identity)
+            .apply { if (profile.length() > 0) put("profile", profile) }
+    }
+
+    /** One event as /api/sdk/events reads it. */
+    data class Event(
+        val type: String,
+        val timestamp: Long,
+        val campaignId: String? = null,
+        val actionId: String? = null,
+        val toolType: String? = null,
+        val metadata: Map<String, Any?> = emptyMap(),
+        /** True for the app's own Hamla.track() calls. */
+        val deliberate: Boolean = false,
+    ) {
+        fun toJson(): JSONObject = JSONObject()
+            .put("type", type)
+            .put("timestamp", timestamp)
+            .apply {
+                campaignId?.let { put("campaignId", it) }
+                actionId?.let { put("actionId", it) }
+                toolType?.let { put("toolType", it) }
+                if (metadata.isNotEmpty()) put("metadata", JSONObject(metadata.filterValues { it != null }))
+                if (deliberate) put("deliberate", true)
+            }
+
+        companion object {
+            fun fromJson(o: JSONObject): Event = Event(
+                type = o.getString("type"),
+                timestamp = o.getLong("timestamp"),
+                campaignId = o.optString("campaignId").takeIf { it.isNotEmpty() },
+                actionId = o.optString("actionId").takeIf { it.isNotEmpty() },
+                toolType = o.optString("toolType").takeIf { it.isNotEmpty() },
+                metadata = o.optJSONObject("metadata")?.let { m -> m.keys().asSequence().associateWith { m.get(it) } } ?: emptyMap(),
+                deliberate = o.optBoolean("deliberate", false),
+            )
+        }
+    }
+
+    /** A tap on a Hamla push: counts a click on its campaign step. */
+    fun pushOpened(push: HamlaPush, buttonId: String?, now: Long): Event = Event(
+        type = "push_clicked",
+        timestamp = now,
+        campaignId = push.campaignId,
+        actionId = push.actionId,
+        toolType = "channel/push",
+        metadata = if (buttonId != null) mapOf("button" to buttonId) else emptyMap(),
+    )
+
+    fun events(
+        businessId: String,
+        installId: String,
+        sessionId: String,
+        events: List<Event>,
+        userAgent: String,
+        now: Long,
+    ): JSONObject = JSONObject()
+        .put("businessId", businessId)
+        .put("visitorId", installId)
+        .put("sessionId", sessionId)
+        .put("timestamp", now)
+        .put("events", JSONArray().apply { events.forEach { put(it.toJson()) } })
+        .put("sessionMetadata", JSONObject().put("userAgent", userAgent).put("appSurface", SURFACE))
+}
