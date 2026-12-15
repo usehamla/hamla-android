@@ -62,6 +62,7 @@ object Hamla {
     private val queue = EventQueue()
     private val sessionId = "app-" + UUID.randomUUID()
     @Volatile private var lastRegistration: DoctorInputs.Result? = null
+    @Volatile private var linkHandler: ((String) -> Unit)? = null
 
     /**
      * Start Hamla. Call once, in Application.onCreate().
@@ -183,6 +184,19 @@ object Hamla {
         OpenWatcher.consume(activity, intent)
     }
 
+    /**
+     * Where a tapped push's link goes. A push always opens this app; its link
+     * (the push's own, or the tapped button's) then opens a screen of this app
+     * that declares it in an intent filter. Set a handler to route links
+     * yourself instead (for example a web page in your own in-app browser).
+     * A link no screen of this app declares, with no handler, stays unopened:
+     * Hamla never sends a person out of the app to the browser.
+     */
+    @JvmStatic
+    fun setLinkHandler(handler: ((String) -> Unit)?) {
+        linkHandler = handler
+    }
+
     /** Whether [init] has run. */
     @JvmStatic
     val isStarted: Boolean get() = app != null
@@ -215,6 +229,7 @@ object Hamla {
                 notificationsEnabled = context != null && NotificationManagerCompat.from(context).areNotificationsEnabled(),
                 hasToken = context != null && prefs.getString(K_TOKEN, null) != null,
                 lastRegistration = lastRegistration,
+                ownNotificationIcon = context == null || Notifications.hasOwnIcon(context),
             ),
         )
     }
@@ -317,10 +332,25 @@ object Hamla {
             val push = HamlaPush.fromJson(raw) ?: return
             recordOpen(push, buttonId)
             val url = push.buttons.firstOrNull { it.id == buttonId }?.url ?: push.url ?: return
+            openLink(activity, url)
+        }
+
+        private fun openLink(activity: Activity, url: String) {
+            linkHandler?.let { handler ->
+                handler(url)
+                return
+            }
+            // Only this app's own screens: the app is already open, and a web
+            // link must not bounce the person out to the browser.
+            val inApp = Intent(Intent.ACTION_VIEW, Uri.parse(url)).setPackage(activity.packageName)
             try {
-                activity.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                if (inApp.resolveActivity(activity.packageManager) != null) {
+                    activity.startActivity(inApp)
+                } else {
+                    Log.w("No screen of this app opens $url; call Hamla.setLinkHandler to route it")
+                }
             } catch (e: Exception) {
-                Log.w("Nothing on this phone opens $url", e)
+                Log.w("Could not open $url", e)
             }
         }
 

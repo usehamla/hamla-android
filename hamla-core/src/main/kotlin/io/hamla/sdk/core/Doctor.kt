@@ -32,6 +32,8 @@ data class DoctorInputs(
     val hasToken: Boolean,
     /** The server's answer to the last registration: null = not tried yet. */
     val lastRegistration: Result?,
+    /** The app names a status-bar icon (Firebase's default_notification_icon). */
+    val ownNotificationIcon: Boolean = true,
 ) {
     sealed class Result {
         data object Ok : Result()
@@ -89,6 +91,14 @@ object Doctor {
                 "In ${others.first()} call Hamla.setPushToken(token) from onNewToken and `if (Hamla.handleMessage(message)) return` first in onMessageReceived. " +
                     "Then remove Hamla's: <service android:name=\"io.hamla.sdk.HamlaMessagingService\" tools:node=\"remove\"/>."
             },
+        )
+        checks += DoctorReport.Check(
+            "Notification icon",
+            i.ownNotificationIcon,
+            if (i.ownNotificationIcon) "the app names its status-bar icon" else "no status-bar icon named: Android shows the app icon as a plain blob",
+            "Add a white-on-transparent drawable (e.g. res/drawable/ic_stat_notify.xml) and name it in the manifest's <application>: " +
+                "<meta-data android:name=\"com.google.firebase.messaging.default_notification_icon\" android:resource=\"@drawable/ic_stat_notify\"/> " +
+                "(optional colour: com.google.firebase.messaging.default_notification_color).",
         )
         checks += DoctorReport.Check(
             "Permission",

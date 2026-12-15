@@ -150,4 +150,13 @@ class DoctorTest {
         assertTrue("Business not found" in report.toString())
         assertFalse(report.ok)
     }
+
+    @Test
+    fun anAppWithoutItsOwnNotificationIconIsToldWhichManifestLineToAdd() {
+        val report = Doctor.report(ready.copy(ownNotificationIcon = false))
+        assertFalse(report.ok)
+        val icon = report.checks.single { it.name == "Notification icon" }
+        assertFalse(icon.ok)
+        assertTrue(icon.fix!!.contains("com.google.firebase.messaging.default_notification_icon"))
+    }
 }

@@ -7,7 +7,9 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.content.pm.PackageManager
 import android.os.Build
+import androidx.core.content.ContextCompat
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import com.google.firebase.messaging.RemoteMessage
@@ -23,6 +25,8 @@ import java.net.URL
 internal object Notifications {
     const val CHANNEL = "hamla"
     const val EXTRA_BUTTON = "hamla_button"
+    const val ICON_META = "com.google.firebase.messaging.default_notification_icon"
+    private const val COLOR_META = "com.google.firebase.messaging.default_notification_color"
     private const val MAX_PICTURE_BYTES = 5 * 1024 * 1024
 
     fun ensureChannel(context: Context) {
@@ -44,6 +48,7 @@ internal object Notifications {
 
         val builder = NotificationCompat.Builder(context, CHANNEL)
             .setSmallIcon(smallIcon(context))
+            .apply { iconColor(context)?.let(::setColor) }
             .setContentTitle(title)
             .setContentText(body)
             .setStyle(NotificationCompat.BigTextStyle().bigText(body))
@@ -72,11 +77,29 @@ internal object Notifications {
         return PendingIntent.getActivity(context, requestCode, launch, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
     }
 
-    private fun smallIcon(context: Context): Int {
-        val res = context.resources
-        val custom = res.getIdentifier("hamla_notification_icon", "drawable", context.packageName)
-        if (custom != 0) return custom
-        return context.applicationInfo.icon.takeIf { it != 0 } ?: android.R.drawable.ic_dialog_info
+    /**
+     * The status-bar icon: the app's own notification icon, the same one
+     * Firebase uses for pushes that arrive in the background
+     * (com.google.firebase.messaging.default_notification_icon). Android draws
+     * it from its alpha only, so the full-colour app icon is a last resort
+     * that shows as a blob; Hamla.doctor() says when that happens.
+     */
+    internal fun smallIcon(context: Context): Int =
+        appMeta(context)?.getInt(ICON_META, 0)?.takeIf { it != 0 }
+            ?: context.applicationInfo.icon.takeIf { it != 0 }
+            ?: android.R.drawable.ic_dialog_info
+
+    internal fun hasOwnIcon(context: Context): Boolean = appMeta(context)?.getInt(ICON_META, 0)?.let { it != 0 } ?: false
+
+    private fun iconColor(context: Context): Int? {
+        val res = appMeta(context)?.getInt(COLOR_META, 0)?.takeIf { it != 0 } ?: return null
+        return try { ContextCompat.getColor(context, res) } catch (_: Exception) { null }
+    }
+
+    private fun appMeta(context: Context) = try {
+        context.packageManager.getApplicationInfo(context.packageName, PackageManager.GET_META_DATA).metaData
+    } catch (_: Exception) {
+        null
     }
 
     /** A picture for the expanded notification; none on any doubt. */
