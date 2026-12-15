@@ -53,6 +53,9 @@ object Hamla {
     private const val K_REGISTERED = "registered_token"
     private const val K_REGISTERED_AT = "registered_at"
     private const val K_QUEUE = "event_queue"
+    // The Custom Tabs protocol, spelled out so the SDK needs no androidx.browser.
+    private const val CUSTOM_TABS_SERVICE = "android.support.customtabs.action.CustomTabsService"
+    private const val CUSTOM_TABS_SESSION = "android.support.customtabs.extra.SESSION"
     private const val REREGISTER_MS = 7L * 24 * 3600 * 1000
 
     @Volatile private var app: Context? = null
@@ -133,6 +136,25 @@ object Hamla {
             return
         }
         queue.add(Requests.Event(name, System.currentTimeMillis(), metadata = properties, deliberate = true))
+        flush()
+    }
+
+    /**
+     * The person opened a screen. [name] says what it is ("Product", "Cart");
+     * [link] is the deep link that opens this same screen ("yourapp://item/42"
+     * or "https://example.com/item/42"). Hamla learns the app's screens from
+     * these and points a push at the one that fits.
+     */
+    @JvmStatic
+    @JvmOverloads
+    fun screen(name: String, link: String? = null) {
+        if (businessId == null) return warnNotStarted("screen")
+        val event = Requests.screenView(name, link, System.currentTimeMillis())
+        if (event == null) {
+            Log.w("screen needs a name of 1 to 100 characters and a link of at most 2,000")
+            return
+        }
+        queue.add(event)
         flush()
     }
 
@@ -357,12 +379,30 @@ object Hamla {
             try {
                 if (inApp.resolveActivity(activity.packageManager) != null) {
                     activity.startActivity(inApp)
-                } else {
+                } else if (!openInApp(activity, url)) {
                     Log.w("No screen of this app opens $url; call Hamla.setLinkHandler to route it")
                 }
             } catch (e: Exception) {
                 Log.w("Could not open $url", e)
             }
+        }
+
+        /**
+         * A web page shows in a Custom Tab over the app, so the person stays in
+         * the app and returns to it with Back. Never the full browser: with no
+         * browser that offers Custom Tabs, nothing opens.
+         */
+        private fun openInApp(activity: Activity, url: String): Boolean {
+            val uri = Uri.parse(url)
+            if (uri.scheme != "https" && uri.scheme != "http") return false
+            val browser = activity.packageManager
+                .queryIntentServices(Intent(CUSTOM_TABS_SERVICE), 0)
+                .firstOrNull()?.serviceInfo?.packageName ?: return false
+            val tab = Intent(Intent.ACTION_VIEW, uri)
+                .setPackage(browser)
+                .putExtras(Bundle().apply { putBinder(CUSTOM_TABS_SESSION, null) })
+            activity.startActivity(tab)
+            return true
         }
 
         override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) {

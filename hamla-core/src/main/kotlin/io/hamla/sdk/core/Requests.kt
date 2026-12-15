@@ -103,6 +103,20 @@ object Requests {
         }
     }
 
+    /**
+     * A screen the person opened, as the web SDK reports a page: `page_view`
+     * with the screen's name as `pageType` and its deep link as `pageUrl`.
+     * Null when the name is empty or longer than 100 characters, or the link
+     * is longer than 2,000.
+     */
+    fun screenView(name: String, link: String?, now: Long): Event? {
+        val screen = name.trim()
+        if (screen.isEmpty() || screen.length > 100) return null
+        val url = link?.trim()?.takeIf { it.isNotEmpty() }
+        if (url != null && url.length > 2000) return null
+        return Event(type = "page_view", timestamp = now, metadata = mapOf("pageType" to screen, "pageUrl" to url))
+    }
+
     /** A tap on a Hamla push: counts a click on its campaign step. */
     fun pushOpened(push: HamlaPush, buttonId: String?, now: Long): Event = Event(
         type = "push_clicked",

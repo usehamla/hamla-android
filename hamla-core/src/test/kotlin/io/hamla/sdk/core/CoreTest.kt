@@ -73,6 +73,17 @@ class RequestsTest {
     }
 
     @Test
+    fun aScreenIsAPageViewWithItsDeepLink() {
+        val e = Requests.screenView(" Product ", "yourapp://item/42", 5L)!!.toJson()
+        assertEquals("page_view", e.getString("type"))
+        assertEquals("Product", e.getJSONObject("metadata").getString("pageType"))
+        assertEquals("yourapp://item/42", e.getJSONObject("metadata").getString("pageUrl"))
+        assertFalse(Requests.screenView("Home", null, 5L)!!.toJson().getJSONObject("metadata").has("pageUrl"))
+        assertNull(Requests.screenView("  ", null, 5L))
+        assertNull(Requests.screenView("x".repeat(101), null, 5L))
+    }
+
+    @Test
     fun identifySendsOnlyWhatItWasGiven() {
         val body = Requests.identify("biz", "app-1", "user-7", null, null, null, "Africa/Kigali")
         assertEquals(JSONObject().put("platformCustomerId", "user-7").toString(), body.getJSONObject("identity").toString())

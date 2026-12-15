@@ -5,6 +5,13 @@
     <!-- Android 13+: asked only when the app calls Hamla.requestPushPermission. -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
+    <!-- Android 11+: lets Hamla find a browser that shows a web link inside the app (Custom Tabs). -->
+    <queries>
+        <intent>
+            <action android:name="android.support.customtabs.action.CustomTabsService" />
+        </intent>
+    </queries>
+
     <application>
         <!--
           Receives this app's pushes. An app that already has its own
