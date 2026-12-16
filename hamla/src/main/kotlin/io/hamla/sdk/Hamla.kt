@@ -51,6 +51,8 @@ object Hamla {
     private const val K_INSTALL = "install_id"
     private const val K_TOKEN = "push_token"
     private const val K_REGISTERED = "registered_token"
+    /** The SDK version that registered: a new version registers again, so Hamla knows what it can send. */
+    private const val K_REGISTERED_VERSION = "registered_version"
     private const val K_REGISTERED_AT = "registered_at"
     private const val K_QUEUE = "event_queue"
     private const val K_PUSH_OFF = "push_off"
@@ -349,7 +351,7 @@ object Hamla {
                 }
                 return@runInBackground
             }
-            val fresh = registered == token &&
+            val fresh = registered == token && prefs.getString(K_REGISTERED_VERSION, null) == VERSION &&
                 System.currentTimeMillis() - prefs.getLong(K_REGISTERED_AT, 0) < REREGISTER_MS
             if (fresh) {
                 lastRegistration = DoctorInputs.Result.Ok
@@ -358,7 +360,7 @@ object Hamla {
             val body = Requests.subscribe(business, ownInstallId(), Requests.Device(token, context.packageName))
             lastRegistration = when (val r = http.postNow("/api/sdk/subscribe", body)) {
                 is Http.Response.Ok -> {
-                    prefs.edit().putString(K_REGISTERED, token).putLong(K_REGISTERED_AT, System.currentTimeMillis()).apply()
+                    prefs.edit().putString(K_REGISTERED, token).putString(K_REGISTERED_VERSION, VERSION).putLong(K_REGISTERED_AT, System.currentTimeMillis()).apply()
                     DoctorInputs.Result.Ok
                 }
                 is Http.Response.Refused -> DoctorInputs.Result.Refused(r.status, r.message).also {
