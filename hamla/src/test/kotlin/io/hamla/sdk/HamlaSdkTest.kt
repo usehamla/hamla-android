@@ -487,4 +487,52 @@ class HamlaSdkTest {
         // At most an in-app browser tab; never another app's screen with the app's identity.
         if (next != null) assertNotEquals(Intent.ACTION_SEND, next.action)
     }
+
+    @Test
+    fun `an install restored from a backup starts fresh, and keeps the person's push switch`() {
+        // What a backup restores: state an earlier 0.2.1 install wrote, without the no-backup marker.
+        java.io.File(context.noBackupFilesDir, "io.hamla.sdk.install").delete()
+        context.getSharedPreferences("io.hamla.sdk", Context.MODE_PRIVATE).edit()
+            .putBoolean("install_marked", true)
+            .putString("install_id", "app-old-phone")
+            .putString("push_token", "old-token")
+            .putString("registered_token", "old-token")
+            .putString("sync_topic", "hamla-messages-$business")
+            .putBoolean("push_off", true)
+            .commit()
+
+        start()
+
+        val prefs = context.getSharedPreferences("io.hamla.sdk", Context.MODE_PRIVATE)
+        assertNotEquals("app-old-phone", Hamla.installId())
+        assertNull(prefs.getString("registered_token", null))
+        assertNull(prefs.getString("sync_topic", null))
+        assertTrue(prefs.getBoolean("push_off", false))
+        assertTrue(java.io.File(context.noBackupFilesDir, "io.hamla.sdk.install").exists())
+    }
+
+    @Test
+    fun `the same install keeps its id across launches`() {
+        start()
+        val id = Hamla.installId()
+        Hamla.stopForTest()
+        start()
+        assertEquals(id, Hamla.installId())
+    }
+}
+
+class RestoredInstallTest {
+    @Test
+    fun `tells a restore from an update`() {
+        // Marker here: this install wrote it.
+        assertFalse(RestoredInstall.isRestored(hasMarker = true, writtenWithMarker = true, registeredAt = 1, installedAt = 2))
+        // State that says a marker was kept, and no marker: copied from elsewhere.
+        assertTrue(RestoredInstall.isRestored(hasMarker = false, writtenWithMarker = true, registeredAt = null, installedAt = null))
+        // 0.2.0 state registered before this app was installed: a restore.
+        assertTrue(RestoredInstall.isRestored(hasMarker = false, writtenWithMarker = false, registeredAt = 100, installedAt = 200))
+        // 0.2.0 state registered after the install: an update on this phone, kept.
+        assertFalse(RestoredInstall.isRestored(hasMarker = false, writtenWithMarker = false, registeredAt = 300, installedAt = 200))
+        // Nothing to judge by: kept.
+        assertFalse(RestoredInstall.isRestored(hasMarker = false, writtenWithMarker = false, registeredAt = null, installedAt = 200))
+    }
 }

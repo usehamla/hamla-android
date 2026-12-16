@@ -68,6 +68,9 @@ object Hamla {
     private const val K_BUSINESS = "business_id"
     private const val K_API = "api_base"
     private const val K_AUTO_SCREENS = "auto_screens"
+    /** Set with the no-backup marker: this state was written by an SDK that keeps one ([RestoredInstall]). */
+    private const val K_MARKED = "install_marked"
+    private const val INSTALL_MARKER = "io.hamla.sdk.install"
     // The Custom Tabs protocol, spelled out so the SDK needs no androidx.browser.
     private const val CUSTOM_TABS_SERVICE = "android.support.customtabs.action.CustomTabsService"
     private const val CUSTOM_TABS_SESSION = "android.support.customtabs.extra.SESSION"
@@ -98,6 +101,7 @@ object Hamla {
         val appContext = context.applicationContext
         Log.verbose = debugLogs
         prefs = appContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        forgetRestoredInstall(appContext)
         // "Mobile" on a phone, as browsers write it, so Hamla tells a phone from a tablet.
         val phone = appContext.resources.configuration.smallestScreenWidthDp < 600
         http = Http(apiBase, "HamlaSDK-Android/$VERSION (${appContext.packageName}; Android ${Build.VERSION.RELEASE}${if (phone) "; Mobile" else ""})")
@@ -566,6 +570,38 @@ object Hamla {
                 }
             }
             prefs.edit().putString(K_QUEUE, queue.toJson()).putString(K_OUTBOX, outbox.toJson()).apply()
+        }
+    }
+
+    /**
+     * Drop what belonged to the install a backup was taken from ([RestoredInstall]),
+     * so this install gets its own id, registers its own token and joins the
+     * topic itself. The app's push switch and its start settings are kept.
+     */
+    private fun forgetRestoredInstall(context: Context) {
+        try {
+            val marker = java.io.File(context.noBackupFilesDir, INSTALL_MARKER)
+            val installedAt = runCatching {
+                context.packageManager.getPackageInfo(context.packageName, 0).firstInstallTime
+            }.getOrNull()
+            val restored = RestoredInstall.isRestored(
+                hasMarker = marker.exists(),
+                writtenWithMarker = prefs.getBoolean(K_MARKED, false),
+                registeredAt = prefs.getLong(K_REGISTERED_AT, 0).takeIf { it > 0 },
+                installedAt = installedAt,
+            )
+            if (restored) {
+                Log.i("Saved state came from another install (a backup); starting this install fresh")
+                prefs.edit()
+                    .remove(K_INSTALL).remove(K_TOKEN).remove(K_SYNC_TOPIC)
+                    .remove(K_REGISTERED).remove(K_REGISTERED_VERSION).remove(K_REGISTERED_AT)
+                    .remove(K_QUEUE).remove(K_OUTBOX)
+                    .apply()
+            }
+            if (!marker.exists()) marker.createNewFile()
+            prefs.edit().putBoolean(K_MARKED, true).apply()
+        } catch (e: Exception) {
+            Log.w("Could not check whether this install was restored from a backup", e)
         }
     }
 
