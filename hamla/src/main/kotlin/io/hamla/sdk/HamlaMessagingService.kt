@@ -6,7 +6,7 @@ import com.google.firebase.messaging.RemoteMessage
 /**
  * Receives the app's pushes when the app has no messaging service of its own
  * (declared in the SDK's manifest). Apps that have one forward to Hamla
- * instead: Hamla.setPushToken and Hamla.handleMessage.
+ * instead: Hamla.setPushToken and Hamla.handleMessage(this, message).
  */
 class HamlaMessagingService : FirebaseMessagingService() {
     override fun onNewToken(token: String) {
@@ -14,6 +14,6 @@ class HamlaMessagingService : FirebaseMessagingService() {
     }
 
     override fun onMessageReceived(message: RemoteMessage) {
-        Hamla.handleMessage(message)
+        Hamla.handleMessage(this, message)
     }
 }

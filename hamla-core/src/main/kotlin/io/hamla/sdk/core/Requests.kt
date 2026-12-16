@@ -32,10 +32,16 @@ object Requests {
                 .apply { device.environment?.let { put("environment", it) } },
         )
 
-    fun unsubscribe(businessId: String, installId: String): JSONObject = JSONObject()
+    /**
+     * [reason] says why, so the business sees it: notifications_off (the whole
+     * app), channel_off (Hamla's channel on Android), app_switch_off
+     * (Hamla.setPushEnabled(false)).
+     */
+    fun unsubscribe(businessId: String, installId: String, reason: String? = null): JSONObject = JSONObject()
         .put("businessId", businessId)
         .put("visitorId", installId)
         .put("channel", "push")
+        .apply { reason?.let { put("reason", it) } }
 
     fun reset(businessId: String, installId: String): JSONObject = JSONObject()
         .put("businessId", businessId)

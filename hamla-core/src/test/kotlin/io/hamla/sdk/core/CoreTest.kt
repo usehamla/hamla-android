@@ -142,7 +142,7 @@ class DoctorTest {
         assertFalse(report.ok)
         val text = report.toString()
         assertTrue("com.acme.MyService" in text)
-        assertTrue("Hamla.handleMessage(message)" in text)
+        assertTrue("Hamla.handleMessage(this, message)" in text)
     }
 
     @Test
@@ -169,5 +169,19 @@ class DoctorTest {
         val icon = report.checks.single { it.name == "Notification icon" }
         assertFalse(icon.ok)
         assertTrue(icon.fix!!.contains("com.google.firebase.messaging.default_notification_icon"))
+    }
+
+    @Test
+    fun `a data-only push carries its own words`() {
+        val push = HamlaPush.fromJson("""{"v":1,"title":"Something new","body":"Have a look"}""")!!
+        assertEquals("Something new", push.title)
+        assertEquals("Have a look", push.body)
+        assertNull(HamlaPush.fromJson("""{"v":1}""")!!.title)
+    }
+
+    @Test
+    fun `turning push off tells Hamla why`() {
+        assertEquals("channel_off", Requests.unsubscribe("biz", "app-1", "channel_off").getString("reason"))
+        assertEquals(false, Requests.unsubscribe("biz", "app-1").has("reason"))
     }
 }

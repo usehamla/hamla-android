@@ -88,7 +88,7 @@ object Doctor {
             if (others.isEmpty()) {
                 "Remove the tools:node=\"remove\" line for io.hamla.sdk.HamlaMessagingService from the app's manifest."
             } else {
-                "In ${others.first()} call Hamla.setPushToken(token) from onNewToken and `if (Hamla.handleMessage(message)) return` first in onMessageReceived. " +
+                "In ${others.first()} call Hamla.setPushToken(token) from onNewToken and `if (Hamla.handleMessage(this, message)) return` first in onMessageReceived. " +
                     "Then remove Hamla's: <service android:name=\"io.hamla.sdk.HamlaMessagingService\" tools:node=\"remove\"/>."
             },
         )

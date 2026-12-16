@@ -8,7 +8,12 @@ import org.json.JSONObject
  * Server side: apps/dashbord/lib/push/app/message.ts. The keys are a contract
  * with every installed copy of the app, so they are only ever added to:
  *
- *   { v: 1, c?: campaignId, a?: actionId, u?: url, i?: image, b?: [{ id, t, u? }] }
+ *   { v: 1, c?: campaignId, a?: actionId, u?: url, i?: image, b?: [{ id, t, u? }],
+ *     title?, body? }
+ *
+ * `title` and `body` travel here too (since 0.1.1), so the SDK can draw a push
+ * Google delivers as data only: that is the only way Android keeps the picture
+ * and the buttons while the app is in the background.
  */
 data class HamlaPush(
     val version: Int,
@@ -17,6 +22,8 @@ data class HamlaPush(
     val url: String?,
     val image: String?,
     val buttons: List<Button>,
+    val title: String? = null,
+    val body: String? = null,
 ) {
     data class Button(val id: String, val title: String, val url: String?)
 
@@ -48,6 +55,8 @@ data class HamlaPush(
                     url = o.optString("u").takeIf { it.isNotEmpty() },
                     image = o.optString("i").takeIf { it.isNotEmpty() && it.startsWith("https://") },
                     buttons = buttons.take(3),
+                    title = o.optString("title").takeIf { it.isNotEmpty() },
+                    body = o.optString("body").takeIf { it.isNotEmpty() },
                 )
             }
         } catch (_: Exception) {

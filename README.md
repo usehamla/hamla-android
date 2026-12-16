@@ -7,7 +7,7 @@ right person at the right moment.
 
 ```kotlin
 // build.gradle.kts (Maven Central)
-dependencies { implementation("io.hamla:hamla:0.1.0") }
+dependencies { implementation("io.hamla:hamla:0.1.1") }
 ```
 
 ```kotlin

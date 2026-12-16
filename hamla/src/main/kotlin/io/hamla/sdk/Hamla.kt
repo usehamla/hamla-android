@@ -53,6 +53,7 @@ object Hamla {
     private const val K_REGISTERED = "registered_token"
     private const val K_REGISTERED_AT = "registered_at"
     private const val K_QUEUE = "event_queue"
+    private const val K_PUSH_OFF = "push_off"
     // The Custom Tabs protocol, spelled out so the SDK needs no androidx.browser.
     private const val CUSTOM_TABS_SERVICE = "android.support.customtabs.action.CustomTabsService"
     private const val CUSTOM_TABS_SESSION = "android.support.customtabs.extra.SESSION"
@@ -174,6 +175,23 @@ object Hamla {
     }
 
     /**
+     * The app's own switch for Hamla's pushes, such as "Offers and news" in its
+     * settings. Off: Hamla stops sending to this phone at once, and the app's
+     * other notifications are untouched. On again: this phone is registered
+     * again (if notifications are allowed). Kept across launches.
+     */
+    @JvmStatic
+    fun setPushEnabled(enabled: Boolean) {
+        if (app == null) return warnNotStarted("setPushEnabled")
+        prefs.edit().putBoolean(K_PUSH_OFF, !enabled).apply()
+        syncPush()
+    }
+
+    /** Whether the app's switch for Hamla's pushes is on ([setPushEnabled]). */
+    @JvmStatic
+    val pushEnabled: Boolean get() = app != null && !prefs.getBoolean(K_PUSH_OFF, false)
+
+    /**
      * Ask the person to allow notifications (Android 13 and up; earlier
      * versions allow them by default). Ask when they can see why: after they
      * book, buy or save something, not on first launch.
@@ -199,15 +217,35 @@ object Hamla {
 
     /**
      * For apps with their own FirebaseMessagingService: call first in
-     * onMessageReceived. Returns true when the push was Hamla's (Hamla showed
-     * it); false means it is yours to handle.
+     * onMessageReceived, passing the service as [context]. Returns true when
+     * the push was Hamla's (Hamla showed it); false means it is yours to handle.
+     *
+     * Hamla sends Android pushes as data only, so the SDK draws them with their
+     * picture and buttons even while the app is in the background. Android may
+     * start only the service for that, before the app's own start code runs
+     * (a Flutter app's `main`), which is why the service passes itself.
      */
     @JvmStatic
+    fun handleMessage(context: Context, message: RemoteMessage): Boolean {
+        val push = HamlaPush.fromData(message.data) ?: return false
+        val appContext = app ?: context.applicationContext
+        Notifications.ensureChannel(appContext)
+        // Turned off since Hamla last heard (the app's switch, notifications, or Hamla's channel):
+        // it is still Hamla's, stays unshown, and Hamla hears now rather than on the next open.
+        if (offReason(appContext) != null) {
+            syncPush()
+            return true
+        }
+        Notifications.show(appContext, message, push)
+        return true
+    }
+
+    /** Same as handleMessage(context, message), for a started SDK. */
+    @JvmStatic
+    @Deprecated("Pass the messaging service too: handleMessage(this, message)", ReplaceWith("handleMessage(context, message)"))
     fun handleMessage(message: RemoteMessage): Boolean {
         val context = app ?: return false
-        val push = HamlaPush.fromData(message.data) ?: return false
-        Notifications.show(context, message, push)
-        return true
+        return handleMessage(context, message)
     }
 
     /**
@@ -300,11 +338,13 @@ object Hamla {
         val business = businessId ?: return
         http.runInBackground {
             val token = prefs.getString(K_TOKEN, null) ?: return@runInBackground
-            val allowed = NotificationManagerCompat.from(context).areNotificationsEnabled()
+            // Off three ways, each one an unsubscribe: notifications off for the app, Hamla's
+            // channel turned off (a long-press on one of its pushes), or the app's own switch.
+            val offReason = offReason(context)
             val registered = prefs.getString(K_REGISTERED, null)
-            if (!allowed) {
+            if (offReason != null) {
                 if (registered != null) {
-                    val r = http.postNow("/api/sdk/unsubscribe", Requests.unsubscribe(business, ownInstallId()))
+                    val r = http.postNow("/api/sdk/unsubscribe", Requests.unsubscribe(business, ownInstallId(), offReason))
                     if (r is Http.Response.Ok) prefs.edit().remove(K_REGISTERED).remove(K_REGISTERED_AT).apply()
                 }
                 return@runInBackground
@@ -327,6 +367,14 @@ object Hamla {
                 is Http.Response.Unreachable -> DoctorInputs.Result.Unreachable(r.message)
             }
         }
+    }
+
+    /** Why this phone may not show Hamla's pushes now, or null when it may. */
+    private fun offReason(context: Context): String? = when {
+        !NotificationManagerCompat.from(context).areNotificationsEnabled() -> "notifications_off"
+        !Notifications.channelOn(context) -> "channel_off"
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(K_PUSH_OFF, false) -> "app_switch_off"
+        else -> null
     }
 
     private fun fetchToken() {

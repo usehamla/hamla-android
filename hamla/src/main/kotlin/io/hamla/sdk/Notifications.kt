@@ -38,10 +38,18 @@ internal object Notifications {
         )
     }
 
+    /** False when the person turned Hamla's channel off in the phone's settings. */
+    fun channelOn(context: Context): Boolean {
+        if (Build.VERSION.SDK_INT < 26) return true
+        val channel = context.getSystemService(NotificationManager::class.java)?.getNotificationChannel(CHANNEL) ?: return true
+        return channel.importance != NotificationManager.IMPORTANCE_NONE
+    }
+
     fun show(context: Context, message: RemoteMessage, push: HamlaPush) {
         if (!NotificationManagerCompat.from(context).areNotificationsEnabled()) return
-        val title = message.notification?.title.orEmpty()
-        val body = message.notification?.body.orEmpty()
+        // A data-only push (how Hamla sends to 0.1.1 and later) carries its words in Hamla's entry.
+        val title = message.notification?.title ?: push.title.orEmpty()
+        val body = message.notification?.body ?: push.body.orEmpty()
         if (title.isEmpty() && body.isEmpty()) return
         val raw = message.data[HamlaPush.KEY] ?: return
         val requestCode = (push.campaignId ?: message.messageId ?: title).hashCode()
