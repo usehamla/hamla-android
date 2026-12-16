@@ -53,6 +53,10 @@ object Hamla {
     private const val PREFS = "io.hamla.sdk"
     private const val K_INSTALL = "install_id"
     private const val K_TOKEN = "push_token"
+    private const val K_SYNC_TOPIC = "sync_topic"
+
+    /** The data key of Hamla's content-free "check now" ping (an app message went live or changed). */
+    internal const val SYNC_KEY = "hamla_sync"
     private const val K_REGISTERED = "registered_token"
     /** The SDK version that registered: a new version registers again, so Hamla knows what it can send. */
     private const val K_REGISTERED_VERSION = "registered_version"
@@ -272,6 +276,12 @@ object Hamla {
      */
     @JvmStatic
     fun handleMessage(context: Context, message: RemoteMessage): Boolean {
+        // Hamla's "check now": an in-app message went live or changed. It carries
+        // nothing to show; a phone with the app open asks Hamla again.
+        if (message.data[SYNC_KEY] != null) {
+            Messages.pinged()
+            return true
+        }
         val push = HamlaPush.fromData(message.data) ?: return false
         val appContext = app ?: context.applicationContext
         if (app == null) {
@@ -497,8 +507,27 @@ object Hamla {
             FirebaseMessaging.getInstance().token.addOnCompleteListener { task ->
                 if (task.isSuccessful && task.result != null) setPushToken(task.result) else Log.w("Firebase gave no push token", task.exception)
             }
+            joinSyncTopic()
         } catch (e: Exception) {
             Log.w("Firebase messaging is not available", e)
+        }
+    }
+
+    /**
+     * Join this business's "check now" topic, so a message the business just
+     * approved shows while the app is open. Needs no notification permission:
+     * the ping is never shown.
+     */
+    private fun joinSyncTopic() {
+        val business = businessId ?: return
+        val topic = "hamla-messages-" + business.filter { it.isLetterOrDigit() || it in "-_.~%" }
+        val joined = prefs.getString(K_SYNC_TOPIC, null)
+        if (joined == topic) return
+        val messaging = FirebaseMessaging.getInstance()
+        if (joined != null) messaging.unsubscribeFromTopic(joined)
+        messaging.subscribeToTopic(topic).addOnCompleteListener { task ->
+            if (task.isSuccessful) prefs.edit().putString(K_SYNC_TOPIC, topic).apply()
+            else Log.w("Could not join Hamla's message updates; messages still update on the next screen", task.exception)
         }
     }
 

@@ -36,9 +36,11 @@ internal object Messages {
     private val main = Handler(Looper.getMainLooper())
     /** How long a message may take to draw (its page and script loading) before it is dropped. */
     private const val LOAD_TIMEOUT_MS = 20_000L
+    private const val BACK_MS = 10_000L
     private val book = MessageBook()
     private val slots = LinkedHashMap<String, MutableList<WeakReference<HamlaSlotView>>>()
     @Volatile private var current: WeakReference<Activity>? = null
+    @Volatile private var inFront = false
     @Volatile private var screen: AppMessages.Screen? = null
     @Volatile private var theme: Map<String, String> = emptyMap()
     private var onTop: MessageView? = null
@@ -52,15 +54,26 @@ internal object Messages {
 
     fun onActivityResumed(activity: Activity) {
         current = WeakReference(activity)
-        // The first screen of a launch, before the app names one.
-        if (lastSyncAt == 0L) sync()
+        inFront = true
+        // The first screen of a launch, before the app names one, and every
+        // return to the app: what changed while it was away shows now.
+        if (lastSyncAt == 0L || System.currentTimeMillis() - lastSyncAt > BACK_MS) sync(force = true)
     }
 
     fun onActivityPaused(activity: Activity) {
         if (current?.get() === activity) {
+            inFront = false
             pendingShow?.let(main::removeCallbacks)
             pendingShow = null
         }
+    }
+
+    /**
+     * Hamla's "check now" ping: a message changed. Only an app in front asks;
+     * one in the background asks anyway when it comes back.
+     */
+    fun pinged() {
+        main.post { if (inFront) sync(force = true) }
     }
 
     fun onScreen(name: String, link: String?) {
@@ -75,11 +88,11 @@ internal object Messages {
     }
 
     /** Ask Hamla what this phone may show on this screen. A screen asked about seconds ago is not asked again. */
-    fun sync() {
+    fun sync(force: Boolean = false) {
         if (!Hamla.isStarted) return
         val now = System.currentTimeMillis()
         val asked = screen
-        if (asked == lastSyncScreen && now - lastSyncAt < 30_000) {
+        if (!force && asked == lastSyncScreen && now - lastSyncAt < 30_000) {
             scheduleOnTop()
             return
         }

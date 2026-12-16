@@ -430,6 +430,71 @@ Then ask the owner to send a test push from Hamla to their own phone, or ask
 Hamla in chat to do it. A tap on it opens the app (and its link, as in step 6)
 and shows as a click on the campaign.
 
+## 8. Let Hamla show messages inside the app
+
+From SDK 0.2.0, Hamla's campaigns can show a message inside the app: on top
+of a screen (a sheet, a banner or a card), or in a place you add once. The
+owner makes and approves each message by chat; Hamla checks it before it
+shows, and it runs in a sealed web view that can only ask the app to close
+it, count a tap, open one of the app's screens (step 6) or ask for push.
+Nothing to add for messages on top: the screens from step 6 are enough.
+
+**Wear the app's look.** Call once the theme is known, and again when it
+changes (dark mode):
+
+```swift
+Hamla.setMessageTheme(accent: "#e8590c", onAccent: "#ffffff", surface: "#ffffff", text: "#1f1a17", muted: "#7a706a", font: "-apple-system", radius: "16px")
+```
+```kotlin
+Hamla.setMessageTheme(accent = "#e8590c", onAccent = "#ffffff", surface = "#ffffff", text = "#1f1a17", muted = "#7a706a", radius = "16px")
+```
+```dart
+final s = Theme.of(context).colorScheme;
+Hamla.setMessageTheme(accent: s.primary, onAccent: s.onPrimary, surface: s.surface, text: s.onSurface, muted: s.onSurfaceVariant, radius: 16);
+```
+
+**Add one slot where a band fits** (under a screen's header, above a list).
+Empty, it takes no space. Name it in lower-case words, and keep the name:
+Hamla's campaigns fill it by that name.
+
+```swift
+stack.addArrangedSubview(HamlaSlotView(name: "home_top"))   // iOS (Auto Layout sizes it)
+```
+```kotlin
+layout.addView(HamlaSlotView(context, "home_top"))           // Android
+```
+```dart
+Column(children: [header, const HamlaSlot('home_top'), list]) // Flutter
+```
+
+A message can wait for a moment the app tracks (`Hamla.track("saved_item")`),
+so report the moments from step 5 the owner may want to answer.
+
+**Show a new message without a reopen.** When the owner approves, pauses or
+replaces a message, Hamla sends a silent "check now" ping with the push key
+from step 2; it carries nothing and shows nothing. Phones also check on every
+screen change and every return to the app, so without a key nothing breaks.
+
+- Android: nothing to add. The SDK joins the ping's Firebase topic at start,
+  also when the person has not allowed notifications. An app with its own
+  `FirebaseMessagingService` already forwards to `Hamla.handleMessage`.
+- iOS: turn on Background Modes → Remote notifications, and forward the push
+  (Flutter does this for you):
+
+```swift
+func application(_ application: UIApplication, didReceiveRemoteNotification userInfo: [AnyHashable: Any],
+                 fetchCompletionHandler done: @escaping (UIBackgroundFetchResult) -> Void) {
+    if Hamla.handleRemoteNotification(userInfo) { done(.noData); return }
+    done(.noData) // or your own handling
+}
+```
+
+iOS only delivers it to phones that allowed push, and may hold it back; such
+a phone shows the message on its next screen.
+
+**Check:** run the app, open the screen with the slot, and ask Hamla in chat
+"what can my app show?". The slot and the SDK version appear.
+
 ## What the SDK never does
 
 - It never sends push itself, and it holds no key. Hamla sends, through the
