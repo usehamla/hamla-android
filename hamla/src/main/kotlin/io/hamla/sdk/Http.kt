@@ -15,23 +15,14 @@ import java.util.concurrent.Executors
 internal class Http(private val apiBase: String, private val userAgent: String) {
     sealed class Response {
         data class Ok(val body: JSONObject?) : Response()
+        /** Hamla answered no (4xx): the request itself is wrong, and sending it again will not help. */
         data class Refused(val status: Int, val message: String) : Response()
+        /** No answer, or one that says try later (408, 429, 5xx). */
         data class Unreachable(val message: String) : Response()
     }
 
     private val executor: ExecutorService = Executors.newSingleThreadExecutor { r ->
         Thread(r, "hamla-sdk").apply { isDaemon = true }
-    }
-
-    fun post(path: String, body: JSONObject, done: (Response) -> Unit = {}) {
-        executor.execute {
-            val response = postNow(path, body)
-            try {
-                done(response)
-            } catch (e: Exception) {
-                Log.w("callback failed after $path", e)
-            }
-        }
     }
 
     /** Blocking. Call only from the SDK's own thread or a worker. */
@@ -51,10 +42,14 @@ internal class Http(private val apiBase: String, private val userAgent: String) 
             val stream = if (status in 200..299) connection.inputStream else connection.errorStream
             val text = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
             val json = try { if (text.isNotEmpty()) JSONObject(text) else null } catch (_: Exception) { null }
-            if (status in 200..299) {
-                Response.Ok(json)
-            } else {
-                Response.Refused(status, json?.optString("message")?.takeIf { it.isNotEmpty() } ?: json?.optString("error").orEmpty())
+            val message = json?.optString("message")?.takeIf { it.isNotEmpty() } ?: json?.optString("error").orEmpty()
+            when {
+                status in 200..299 -> Response.Ok(json)
+                // No real answer (a dropped connection reads as -1), a busy or broken server, a
+                // rate limit or a timeout: worth sending again later, never a reason to drop.
+                status < 100 || status == 408 || status == 429 || status >= 500 ->
+                    Response.Unreachable(if (status < 100) "no answer" else "Hamla answered $status")
+                else -> Response.Refused(status, message)
             }
         } catch (e: IOException) {
             Response.Unreachable(e.message ?: e.javaClass.simpleName)
@@ -63,6 +58,11 @@ internal class Http(private val apiBase: String, private val userAgent: String) 
         } finally {
             connection?.disconnect()
         }
+    }
+
+    /** Tests only: wait until every task queued so far has run. */
+    fun awaitIdle() {
+        executor.submit {}.get(30, java.util.concurrent.TimeUnit.SECONDS)
     }
 
     fun runInBackground(block: () -> Unit) = executor.execute {

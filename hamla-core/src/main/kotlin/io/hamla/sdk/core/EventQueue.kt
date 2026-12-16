@@ -16,11 +16,16 @@ class EventQueue(private val capacity: Int = 200) {
         items.addLast(event)
     }
 
-    /** Take up to [max] events to send; give them back with [restore] if the send fails. */
+    /**
+     * Take up to [max] events to send, all from one install id (one request
+     * carries one); give them back with [restore] if the send fails.
+     */
     @Synchronized
     fun take(max: Int = 50): List<Requests.Event> {
         val batch = mutableListOf<Requests.Event>()
-        while (batch.size < max && items.isNotEmpty()) batch += items.removeFirst()
+        while (batch.size < max && items.isNotEmpty() && items.first().installId == (batch.firstOrNull() ?: items.first()).installId) {
+            batch += items.removeFirst()
+        }
         return batch
     }
 
@@ -36,7 +41,7 @@ class EventQueue(private val capacity: Int = 200) {
     val size: Int get() = items.size
 
     @Synchronized
-    fun toJson(): String = JSONArray().apply { items.forEach { put(it.toJson()) } }.toString()
+    fun toJson(): String = JSONArray().apply { items.forEach { put(it.toSaved()) } }.toString()
 
     @Synchronized
     fun loadJson(json: String?) {

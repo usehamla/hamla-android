@@ -54,8 +54,11 @@ internal object Notifications {
         val body = message.notification?.body ?: push.body.orEmpty()
         if (title.isEmpty() && body.isEmpty()) return
         val raw = message.data[HamlaPush.KEY] ?: return
-        val requestCode = (push.campaignId ?: message.messageId ?: title).hashCode()
-        val notificationId = message.messageId?.hashCode() ?: requestCode
+        // One id per push. Every tap target gets its own request code from it: Android keeps one
+        // PendingIntent per code, so two pushes sharing one (two steps of one campaign) would both
+        // open the newer push's link.
+        val notificationId = (message.messageId ?: "${push.campaignId}/${push.actionId}/$title/$body").hashCode()
+        val requestCode = notificationId * 4
 
         val builder = NotificationCompat.Builder(context, CHANNEL)
             .setSmallIcon(smallIcon(context))

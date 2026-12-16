@@ -20,6 +20,7 @@ import io.hamla.sdk.core.DoctorInputs
 import io.hamla.sdk.core.DoctorReport
 import io.hamla.sdk.core.EventQueue
 import io.hamla.sdk.core.HamlaPush
+import io.hamla.sdk.core.Outbox
 import io.hamla.sdk.core.Requests
 import java.util.TimeZone
 import java.util.UUID
@@ -55,6 +56,7 @@ object Hamla {
     private const val K_REGISTERED_VERSION = "registered_version"
     private const val K_REGISTERED_AT = "registered_at"
     private const val K_QUEUE = "event_queue"
+    private const val K_OUTBOX = "outbox"
     private const val K_PUSH_OFF = "push_off"
     /** The last init's business and server, so a push that wakes the app before it starts can still report. */
     private const val K_BUSINESS = "business_id"
@@ -70,6 +72,7 @@ object Hamla {
     private lateinit var prefs: SharedPreferences
     private lateinit var http: Http
     private val queue = EventQueue()
+    private val outbox = Outbox()
     private val sessionId = "app-" + UUID.randomUUID()
     @Volatile private var lastRegistration: DoctorInputs.Result? = null
     @Volatile private var linkHandler: ((String) -> Unit)? = null
@@ -83,6 +86,7 @@ object Hamla {
      */
     @JvmStatic
     @JvmOverloads
+    @Synchronized
     fun init(context: Context, businessId: String, apiBase: String = DEFAULT_API, debugLogs: Boolean = false) {
         if (this.app != null) return
         val appContext = context.applicationContext
@@ -96,6 +100,7 @@ object Hamla {
         prefs.edit().putString(K_BUSINESS, this.businessId).putString(K_API, apiBase).putBoolean(K_AUTO_SCREENS, autoScreens).apply()
 
         queue.loadJson(prefs.getString(K_QUEUE, null))
+        outbox.loadJson(prefs.getString(K_OUTBOX, null))
         Notifications.ensureChannel(appContext)
         (appContext as? Application)?.registerActivityLifecycleCallbacks(OpenWatcher)
 
@@ -120,8 +125,9 @@ object Hamla {
             Log.w("identify needs userId, email or phone")
             return
         }
-        val body = Requests.identify(business, ownInstallId(), userId, email, phone, name, TimeZone.getDefault().id)
-        http.post("/api/sdk/identify", body) { r -> Log.d("identify: $r") }
+        // Kept until Hamla has it: a sign-in on a bad network still links this phone.
+        outbox.add("/api/sdk/identify", Requests.identify(business, ownInstallId(), userId, email, phone, name, TimeZone.getDefault().id))
+        flush()
     }
 
     /**
@@ -145,7 +151,7 @@ object Hamla {
             Log.w("track needs an event name of 1 to 100 characters")
             return
         }
-        queue.add(Requests.Event(name, System.currentTimeMillis(), metadata = properties, deliberate = true))
+        queue.add(Requests.Event(name, System.currentTimeMillis(), metadata = properties, deliberate = true, installId = ownInstallId()))
         flush()
     }
 
@@ -164,7 +170,7 @@ object Hamla {
             Log.w("screen needs a name of 1 to 100 characters and a link of at most 2,000")
             return
         }
-        queue.add(event)
+        queue.add(event.copy(installId = ownInstallId()))
         flush()
     }
 
@@ -175,9 +181,12 @@ object Hamla {
     @JvmStatic
     fun reset() {
         val business = businessId ?: return warnNotStarted("reset")
-        val old = ownInstallId()
-        http.post("/api/sdk/reset", Requests.reset(business, old))
-        prefs.edit().putString(K_INSTALL, newInstallId()).remove(K_REGISTERED).remove(K_REGISTERED_AT).apply()
+        synchronized(this) {
+            // Events already queued keep the old id; the reset waits behind them and is kept until Hamla has it.
+            outbox.add("/api/sdk/reset", Requests.reset(business, ownInstallId()))
+            prefs.edit().putString(K_INSTALL, newInstallId()).remove(K_REGISTERED).remove(K_REGISTERED_AT).apply()
+        }
+        flush()
         syncPush()
     }
 
@@ -340,9 +349,28 @@ object Hamla {
 
     // ─── Inside ───────────────────────────────────────────────────────────
 
+    /** Tests only: wait for the SDK's background work. */
+    internal fun awaitIdleForTest() {
+        if (app != null) repeat(2) { http.awaitIdle() }
+    }
+
+    /** Tests only: forget the started SDK, as a fresh process would. */
+    internal fun stopForTest() {
+        awaitIdleForTest()
+        (app as? Application)?.unregisterActivityLifecycleCallbacks(OpenWatcher)
+        app = null
+        businessId = null
+        lastRegistration = null
+        linkHandler = null
+        autoScreens = true
+        lastAutoScreen = null
+        queue.take(Int.MAX_VALUE)
+        while (true) outbox.done(outbox.first() ?: break)
+    }
+
     internal fun recordOpen(push: HamlaPush, buttonId: String?) {
         if (push.campaignId == null) return
-        queue.add(Requests.pushOpened(push, buttonId, System.currentTimeMillis()))
+        queue.add(Requests.pushOpened(push, buttonId, System.currentTimeMillis()).copy(installId = ownInstallId()))
         flush()
     }
 
@@ -415,27 +443,45 @@ object Hamla {
         }
     }
 
+    /**
+     * Send what waits, in order: events first (each with the install id it
+     * happened under), then identify and reset. Anything Hamla did not answer
+     * stays for the next try: the next call, the app coming back to the
+     * front, or the next launch.
+     */
     private fun flush() {
         val business = businessId ?: return
         http.runInBackground {
-            while (true) {
+            if (queue.size == 0 && outbox.size == 0) return@runInBackground
+            var reachable = true
+            while (reachable) {
                 val batch = queue.take()
                 if (batch.isEmpty()) break
-                val body = Requests.events(business, ownInstallId(), sessionId, batch, "HamlaSDK-Android/$VERSION", System.currentTimeMillis())
+                val installId = batch.first().installId ?: ownInstallId()
+                val body = Requests.events(business, installId, sessionId, batch, "HamlaSDK-Android/$VERSION", System.currentTimeMillis())
                 when (val r = http.postNow("/api/sdk/events", body)) {
                     is Http.Response.Ok -> Unit
                     // Refused means the batch itself is wrong: keeping it would refuse forever.
                     is Http.Response.Refused -> Log.w("Hamla refused ${batch.size} events (${r.status}): ${r.message}")
                     is Http.Response.Unreachable -> {
                         queue.restore(batch)
-                        break
+                        reachable = false
                     }
                 }
             }
-            prefs.edit().putString(K_QUEUE, queue.toJson()).apply()
+            while (reachable) {
+                val call = outbox.first() ?: break
+                when (val r = http.postNow(call.path, call.body)) {
+                    is Http.Response.Ok -> outbox.done(call).also { Log.d("${call.path}: ok") }
+                    is Http.Response.Refused -> outbox.done(call).also { Log.w("Hamla refused ${call.path} (${r.status}): ${r.message}") }
+                    is Http.Response.Unreachable -> reachable = false
+                }
+            }
+            prefs.edit().putString(K_QUEUE, queue.toJson()).putString(K_OUTBOX, outbox.toJson()).apply()
         }
     }
 
+    @Synchronized
     private fun ownInstallId(): String =
         prefs.getString(K_INSTALL, null) ?: newInstallId().also { prefs.edit().putString(K_INSTALL, it).apply() }
 
@@ -507,6 +553,7 @@ object Hamla {
         override fun onActivityResumed(activity: Activity) {
             consume(activity, activity.intent)
             syncPush()
+            flush() // what an outage held back goes when the person is back
             if (autoScreens) autoScreen(activity.javaClass.simpleName)
         }
 

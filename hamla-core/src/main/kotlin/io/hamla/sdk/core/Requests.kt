@@ -48,7 +48,8 @@ object Requests {
         .put("visitorId", installId)
 
     /**
-     * At least one of userId, email or phone. `userId` is the app's own id for
+     * At least one of userId, email or phone (blank values are left out, the
+     * rest trimmed). `userId` is the app's own id for
      * the person (sent as platformCustomerId), the strongest link there is.
      */
     fun identify(
@@ -60,13 +61,14 @@ object Requests {
         name: String?,
         timezone: String?,
     ): JSONObject {
+        fun real(value: String?) = value?.trim()?.takeIf { it.isNotEmpty() }
         val identity = JSONObject()
-        userId?.let { identity.put("platformCustomerId", it) }
-        email?.let { identity.put("email", it) }
-        phone?.let { identity.put("phone", it) }
+        real(userId)?.let { identity.put("platformCustomerId", it) }
+        real(email)?.let { identity.put("email", it) }
+        real(phone)?.let { identity.put("phone", it) }
         val profile = JSONObject()
-        name?.let { profile.put("name", it) }
-        timezone?.let { profile.put("timezone", it) }
+        real(name)?.let { profile.put("name", it) }
+        real(timezone)?.let { profile.put("timezone", it) }
         return JSONObject()
             .put("businessId", businessId)
             .put("visitorId", installId)
@@ -84,7 +86,14 @@ object Requests {
         val metadata: Map<String, Any?> = emptyMap(),
         /** True for the app's own Hamla.track() calls. */
         val deliberate: Boolean = false,
+        /**
+         * The install id when it happened. A reset starts a new id, and an
+         * event still waiting to be sent belongs to the person who did it,
+         * not to whoever signs in next. Kept on the phone, never sent per event.
+         */
+        val installId: String? = null,
     ) {
+        /** The event as Hamla reads it. */
         fun toJson(): JSONObject = JSONObject()
             .put("type", type)
             .put("timestamp", timestamp)
@@ -92,9 +101,13 @@ object Requests {
                 campaignId?.let { put("campaignId", it) }
                 actionId?.let { put("actionId", it) }
                 toolType?.let { put("toolType", it) }
-                if (metadata.isNotEmpty()) put("metadata", JSONObject(metadata.filterValues { it != null }))
+                val values = jsonSafe(metadata)
+                if (values.length() > 0) put("metadata", values)
                 if (deliberate) put("deliberate", true)
             }
+
+        /** The event as the phone keeps it until it is sent. */
+        fun toSaved(): JSONObject = toJson().apply { installId?.let { put("installId", it) } }
 
         companion object {
             fun fromJson(o: JSONObject): Event = Event(
@@ -105,8 +118,31 @@ object Requests {
                 toolType = o.optString("toolType").takeIf { it.isNotEmpty() },
                 metadata = o.optJSONObject("metadata")?.let { m -> m.keys().asSequence().associateWith { m.get(it) } } ?: emptyMap(),
                 deliberate = o.optBoolean("deliberate", false),
+                installId = o.optString("installId").takeIf { it.isNotEmpty() },
             )
         }
+    }
+
+    /**
+     * Property values as JSON can carry them: text, true/false and finite
+     * numbers as they are; anything else (NaN, infinity, a list, an object)
+     * as its text; nulls left out. An app can pass anything to track and
+     * the event still arrives.
+     */
+    fun jsonSafe(values: Map<String, Any?>): JSONObject {
+        val out = JSONObject()
+        for ((key, value) in values) {
+            when (value) {
+                null, JSONObject.NULL -> Unit
+                is String, is Boolean -> out.put(key, value)
+                is Double -> if (value.isFinite()) out.put(key, value) else out.put(key, value.toString())
+                is Float -> if (value.isFinite()) out.put(key, value.toDouble()) else out.put(key, value.toString())
+                is Int, is Long, is Short, is Byte -> out.put(key, (value as Number).toLong())
+                is Number -> value.toDouble().let { if (it.isFinite()) out.put(key, it) else out.put(key, value.toString()) }
+                else -> out.put(key, value.toString())
+            }
+        }
+        return out
     }
 
     /**
