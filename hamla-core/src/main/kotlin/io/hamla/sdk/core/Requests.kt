@@ -83,6 +83,8 @@ object Requests {
         val campaignId: String? = null,
         val actionId: String? = null,
         val toolType: String? = null,
+        /** The campaign step it belongs to (an in-app message's step). */
+        val nodeId: String? = null,
         val metadata: Map<String, Any?> = emptyMap(),
         /** True for the app's own Hamla.track() calls. */
         val deliberate: Boolean = false,
@@ -101,6 +103,7 @@ object Requests {
                 campaignId?.let { put("campaignId", it) }
                 actionId?.let { put("actionId", it) }
                 toolType?.let { put("toolType", it) }
+                nodeId?.let { put("nodeId", it) }
                 val values = jsonSafe(metadata)
                 if (values.length() > 0) put("metadata", values)
                 if (deliberate) put("deliberate", true)
@@ -116,6 +119,7 @@ object Requests {
                 campaignId = o.optString("campaignId").takeIf { it.isNotEmpty() },
                 actionId = o.optString("actionId").takeIf { it.isNotEmpty() },
                 toolType = o.optString("toolType").takeIf { it.isNotEmpty() },
+                nodeId = o.optString("nodeId").takeIf { it.isNotEmpty() },
                 metadata = o.optJSONObject("metadata")?.let { m -> m.keys().asSequence().associateWith { m.get(it) } } ?: emptyMap(),
                 deliberate = o.optBoolean("deliberate", false),
                 installId = o.optString("installId").takeIf { it.isNotEmpty() },

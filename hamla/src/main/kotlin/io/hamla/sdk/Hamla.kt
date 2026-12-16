@@ -15,6 +15,7 @@ import androidx.core.app.NotificationManagerCompat
 import com.google.firebase.FirebaseApp
 import com.google.firebase.messaging.FirebaseMessaging
 import com.google.firebase.messaging.RemoteMessage
+import io.hamla.sdk.core.AppMessages
 import io.hamla.sdk.core.Doctor
 import io.hamla.sdk.core.DoctorInputs
 import io.hamla.sdk.core.DoctorReport
@@ -22,6 +23,7 @@ import io.hamla.sdk.core.EventQueue
 import io.hamla.sdk.core.HamlaPush
 import io.hamla.sdk.core.Outbox
 import io.hamla.sdk.core.Requests
+import org.json.JSONObject
 import java.util.TimeZone
 import java.util.UUID
 
@@ -153,6 +155,7 @@ object Hamla {
         }
         queue.add(Requests.Event(name, System.currentTimeMillis(), metadata = properties, deliberate = true, installId = ownInstallId()))
         flush()
+        Messages.onEvent(name)
     }
 
     /**
@@ -172,6 +175,32 @@ object Hamla {
         }
         queue.add(event.copy(installId = ownInstallId()))
         flush()
+        Messages.onScreen(name.trim(), link?.trim()?.takeIf { it.isNotEmpty() })
+    }
+
+    /**
+     * The app's own look, which Hamla's in-app messages wear so they read as
+     * part of the app. Colours as `#rrggbb`, a font family the app's web views
+     * have (or a generic one such as `system-ui`), and a corner radius such as
+     * `16px`. Unset values keep the message's own look. Call before the first
+     * screen, and again when the app's theme changes (dark mode).
+     */
+    @JvmStatic
+    @JvmOverloads
+    fun setMessageTheme(
+        accent: String? = null,
+        onAccent: String? = null,
+        surface: String? = null,
+        text: String? = null,
+        muted: String? = null,
+        font: String? = null,
+        radius: String? = null,
+    ) {
+        Messages.setTheme(
+            listOf("accent" to accent, "onAccent" to onAccent, "surface" to surface, "text" to text, "muted" to muted, "font" to font, "radius" to radius)
+                .mapNotNull { (k, v) -> v?.trim()?.takeIf { it.isNotEmpty() }?.let { k to it } }
+                .toMap(),
+        )
     }
 
     /**
@@ -274,9 +303,13 @@ object Hamla {
     /**
      * For activities with launchMode singleTop or singleTask: call from
      * onNewIntent, so a tap on a push while the app is open is counted.
+     * An app that starts Hamla after its first screen is already up (Flutter,
+     * React Native) calls it once after init with that activity, so in-app
+     * messages know the screen in front.
      */
     @JvmStatic
     fun handleIntent(activity: Activity, intent: Intent?) {
+        OpenWatcher.adopt(activity)
         OpenWatcher.consume(activity, intent)
     }
 
@@ -366,6 +399,32 @@ object Hamla {
         lastAutoScreen = null
         queue.take(Int.MAX_VALUE)
         while (true) outbox.done(outbox.first() ?: break)
+    }
+
+    /** In-app messages: ask what this phone may show on this screen (POST /api/sdk/init). */
+    internal fun fetchMessages(screen: AppMessages.Screen?, slots: List<String>, theme: Map<String, String>, done: (JSONObject?) -> Unit) {
+        val context = app ?: return
+        val business = businessId ?: return
+        http.runInBackground {
+            val body = AppMessages.initBody(business, ownInstallId(), sessionId, Requests.SURFACE, screen, slots, context.packageName, VERSION, theme)
+            when (val r = http.postNow("/api/sdk/init", body)) {
+                is Http.Response.Ok -> done(r.body)
+                is Http.Response.Refused -> Log.w("Hamla refused the in-app message sync (${r.status}): ${r.message}").also { done(null) }
+                is Http.Response.Unreachable -> done(null)
+            }
+        }
+    }
+
+    internal fun recordMessageEvent(event: Requests.Event) {
+        if (businessId == null) return
+        queue.add(event.copy(installId = ownInstallId()))
+        flush()
+    }
+
+    /** A link a message opens: as a push's link, only into the app (its screens, or an in-app browser). */
+    internal fun openMessageLink(url: String) {
+        val activity = OpenWatcher.resumed ?: return
+        OpenWatcher.openLink(activity, url)
     }
 
     internal fun recordOpen(push: HamlaPush, buttonId: String?) {
@@ -509,7 +568,10 @@ object Hamla {
             openLink(activity, url)
         }
 
-        private fun openLink(activity: Activity, url: String) {
+        @Volatile var resumedRef: java.lang.ref.WeakReference<Activity>? = null
+        val resumed: Activity? get() = resumedRef?.get()
+
+        fun openLink(activity: Activity, url: String) {
             linkHandler?.let { handler ->
                 handler(url)
                 return
@@ -546,11 +608,20 @@ object Hamla {
             return true
         }
 
+        /** Hamla started after this activity came to the front, so its resume was missed. */
+        fun adopt(activity: Activity) {
+            if (resumedRef?.get() != null || activity.isFinishing) return
+            resumedRef = java.lang.ref.WeakReference(activity)
+            Messages.onActivityResumed(activity)
+        }
+
         override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) {
             if (savedInstanceState == null) consume(activity, activity.intent)
         }
 
         override fun onActivityResumed(activity: Activity) {
+            resumedRef = java.lang.ref.WeakReference(activity)
+            Messages.onActivityResumed(activity)
             consume(activity, activity.intent)
             syncPush()
             flush() // what an outage held back goes when the person is back
@@ -558,7 +629,7 @@ object Hamla {
         }
 
         override fun onActivityStarted(activity: Activity) = Unit
-        override fun onActivityPaused(activity: Activity) = Unit
+        override fun onActivityPaused(activity: Activity) = Messages.onActivityPaused(activity)
         override fun onActivityStopped(activity: Activity) = Unit
         override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) = Unit
         override fun onActivityDestroyed(activity: Activity) = Unit
