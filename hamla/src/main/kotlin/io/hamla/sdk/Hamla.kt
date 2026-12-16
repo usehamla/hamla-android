@@ -56,6 +56,10 @@ object Hamla {
     private const val K_REGISTERED_AT = "registered_at"
     private const val K_QUEUE = "event_queue"
     private const val K_PUSH_OFF = "push_off"
+    /** The last init's business and server, so a push that wakes the app before it starts can still report. */
+    private const val K_BUSINESS = "business_id"
+    private const val K_API = "api_base"
+    private const val K_AUTO_SCREENS = "auto_screens"
     // The Custom Tabs protocol, spelled out so the SDK needs no androidx.browser.
     private const val CUSTOM_TABS_SERVICE = "android.support.customtabs.action.CustomTabsService"
     private const val CUSTOM_TABS_SESSION = "android.support.customtabs.extra.SESSION"
@@ -89,6 +93,7 @@ object Hamla {
         http = Http(apiBase, "HamlaSDK-Android/$VERSION (${appContext.packageName}; Android ${Build.VERSION.RELEASE}${if (phone) "; Mobile" else ""})")
         this.businessId = businessId.trim()
         this.app = appContext
+        prefs.edit().putString(K_BUSINESS, this.businessId).putString(K_API, apiBase).putBoolean(K_AUTO_SCREENS, autoScreens).apply()
 
         queue.loadJson(prefs.getString(K_QUEUE, null))
         Notifications.ensureChannel(appContext)
@@ -231,11 +236,18 @@ object Hamla {
     fun handleMessage(context: Context, message: RemoteMessage): Boolean {
         val push = HamlaPush.fromData(message.data) ?: return false
         val appContext = app ?: context.applicationContext
+        if (app == null) {
+            // Woken by this push before the app started Hamla (a Flutter or React Native app
+            // starts it from its own code): start from the last init, so the push can report.
+            val stored = appContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            autoScreens = stored.getBoolean(K_AUTO_SCREENS, autoScreens)
+            stored.getString(K_BUSINESS, null)?.let { init(appContext, it, stored.getString(K_API, null) ?: DEFAULT_API) }
+        }
         Notifications.ensureChannel(appContext)
         // Turned off since Hamla last heard (the app's switch, notifications, or Hamla's channel):
         // it is still Hamla's, stays unshown, and Hamla hears now rather than on the next open.
         if (offReason(appContext) != null) {
-            syncPush()
+            syncPush(now = true)
             return true
         }
         Notifications.show(appContext, message, push)
@@ -335,11 +347,15 @@ object Hamla {
     }
 
     /** Register the phone when it may get push; tell Hamla when it no longer may. */
-    internal fun syncPush() {
+    /**
+     * [now]: run on the calling thread (a background one), for a push that just arrived:
+     * Android may freeze the app as soon as the messaging service returns.
+     */
+    internal fun syncPush(now: Boolean = false) {
         val context = app ?: return
         val business = businessId ?: return
-        http.runInBackground {
-            val token = prefs.getString(K_TOKEN, null) ?: return@runInBackground
+        val body: () -> Unit = body@{
+            val token = prefs.getString(K_TOKEN, null) ?: return@body
             // Off three ways, each one an unsubscribe: notifications off for the app, Hamla's
             // channel turned off (a long-press on one of its pushes), or the app's own switch.
             val offReason = offReason(context)
@@ -349,13 +365,13 @@ object Hamla {
                     val r = http.postNow("/api/sdk/unsubscribe", Requests.unsubscribe(business, ownInstallId(), offReason))
                     if (r is Http.Response.Ok) prefs.edit().remove(K_REGISTERED).remove(K_REGISTERED_AT).apply()
                 }
-                return@runInBackground
+                return@body
             }
             val fresh = registered == token && prefs.getString(K_REGISTERED_VERSION, null) == VERSION &&
                 System.currentTimeMillis() - prefs.getLong(K_REGISTERED_AT, 0) < REREGISTER_MS
             if (fresh) {
                 lastRegistration = DoctorInputs.Result.Ok
-                return@runInBackground
+                return@body
             }
             val body = Requests.subscribe(business, ownInstallId(), Requests.Device(token, context.packageName))
             lastRegistration = when (val r = http.postNow("/api/sdk/subscribe", body)) {
@@ -368,6 +384,11 @@ object Hamla {
                 }
                 is Http.Response.Unreachable -> DoctorInputs.Result.Unreachable(r.message)
             }
+        }
+        if (now) {
+            runCatching(body).onFailure { Log.w("Could not tell Hamla this phone's push state", it) }
+        } else {
+            http.runInBackground(body)
         }
     }
 

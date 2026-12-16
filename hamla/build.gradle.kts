@@ -16,6 +16,8 @@ android {
         buildConfigField("String", "HAMLA_VERSION", "\"$hamlaVersion\"")
     }
     buildFeatures { buildConfig = true }
+    // Robolectric runs the SDK's Android code on the JVM (tests in src/test).
+    testOptions { unitTests { isIncludeAndroidResources = true } }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
@@ -38,6 +40,11 @@ dependencies {
     // the business's own key. The app adds google-services.json as usual.
     api("com.google.firebase:firebase-messaging:24.1.0")
     implementation("androidx.core:core-ktx:1.13.1")
+
+    testImplementation("junit:junit:4.13.2")
+    testImplementation("org.robolectric:robolectric:4.14.1")
+    testImplementation("androidx.test:core:1.6.1")
+    testImplementation("com.squareup.okhttp3:mockwebserver:4.12.0")
 }
 
 mavenPublishing {
