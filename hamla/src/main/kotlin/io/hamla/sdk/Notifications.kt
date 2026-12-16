@@ -25,6 +25,8 @@ import java.net.URL
 internal object Notifications {
     const val CHANNEL = "hamla"
     const val EXTRA_BUTTON = "hamla_button"
+    /** The shown notification's id, so a button tap can take it away (Android does that only for a tap on the body). */
+    const val EXTRA_NOTIFICATION = "hamla_notification"
     const val ICON_META = "com.google.firebase.messaging.default_notification_icon"
     private const val COLOR_META = "com.google.firebase.messaging.default_notification_color"
     private const val MAX_PICTURE_BYTES = 5 * 1024 * 1024
@@ -53,6 +55,7 @@ internal object Notifications {
         if (title.isEmpty() && body.isEmpty()) return
         val raw = message.data[HamlaPush.KEY] ?: return
         val requestCode = (push.campaignId ?: message.messageId ?: title).hashCode()
+        val notificationId = message.messageId?.hashCode() ?: requestCode
 
         val builder = NotificationCompat.Builder(context, CHANNEL)
             .setSmallIcon(smallIcon(context))
@@ -61,25 +64,26 @@ internal object Notifications {
             .setContentText(body)
             .setStyle(NotificationCompat.BigTextStyle().bigText(body))
             .setAutoCancel(true)
-            .setContentIntent(openIntent(context, raw, null, requestCode))
+            .setContentIntent(openIntent(context, raw, null, requestCode, notificationId))
 
         push.image?.let(::download)?.let { picture ->
             builder.setLargeIcon(picture)
             builder.setStyle(NotificationCompat.BigPictureStyle().bigPicture(picture).bigLargeIcon(null as Bitmap?))
         }
         push.buttons.forEachIndexed { index, button ->
-            builder.addAction(0, button.title, openIntent(context, raw, button.id, requestCode + index + 1))
+            builder.addAction(0, button.title, openIntent(context, raw, button.id, requestCode + index + 1, notificationId))
         }
         try {
-            NotificationManagerCompat.from(context).notify(message.messageId?.hashCode() ?: requestCode, builder.build())
+            NotificationManagerCompat.from(context).notify(notificationId, builder.build())
         } catch (e: SecurityException) {
             Log.w("Notifications are not allowed", e)
         }
     }
 
-    private fun openIntent(context: Context, raw: String, buttonId: String?, requestCode: Int): PendingIntent? {
+    private fun openIntent(context: Context, raw: String, buttonId: String?, requestCode: Int, notificationId: Int): PendingIntent? {
         val launch = context.packageManager.getLaunchIntentForPackage(context.packageName) ?: return null
         launch.putExtra(HamlaPush.KEY, raw)
+        launch.putExtra(EXTRA_NOTIFICATION, notificationId)
         buttonId?.let { launch.putExtra(EXTRA_BUTTON, it) }
         launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
         return PendingIntent.getActivity(context, requestCode, launch, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)

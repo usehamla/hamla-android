@@ -431,6 +431,11 @@ object Hamla {
             val buttonId = intent.getStringExtra(Notifications.EXTRA_BUTTON)
             intent.removeExtra(HamlaPush.KEY)
             intent.removeExtra(Notifications.EXTRA_BUTTON)
+            if (intent.hasExtra(Notifications.EXTRA_NOTIFICATION)) {
+                // A button opened the app: the push is done, as after a tap on its body.
+                NotificationManagerCompat.from(activity).cancel(intent.getIntExtra(Notifications.EXTRA_NOTIFICATION, 0))
+                intent.removeExtra(Notifications.EXTRA_NOTIFICATION)
+            }
             val push = HamlaPush.fromJson(raw) ?: return
             recordOpen(push, buttonId)
             val url = push.buttons.firstOrNull { it.id == buttonId }?.url ?: push.url ?: return
